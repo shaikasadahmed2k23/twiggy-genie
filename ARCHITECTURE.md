@@ -1,0 +1,117 @@
+# Twiggy Genie: Architecture
+
+> Living document. v0 written on Day 1 before any feature code; updated as decisions change.
+
+## 1. What it is
+
+Twiggy is a food-delivery app (120 restaurants, 6 cities). Users order in plain language from
+**any MCP client** (Claude Desktop, Cursor, MCP Inspector) or from **Genie**, Twiggy's own chat.
+Both paths call the **same MCP tools**, which call the **same service layer**, so every safety
+rule is enforced once, on the server.
+
+## 2. System diagram
+
+```mermaid
+flowchart LR
+  subgraph Clients
+    CD[Claude Desktop / Cursor / MCP Inspector]
+    UI[Genie web app<br/>Next.js on Vercel]
+  end
+
+  subgraph Backend[FastAPI backend]
+    REST[REST API<br/>/api/auth, /api/eval/token,<br/>/api/cart, /api/orders]
+    MCP[MCP server<br/>/mcp · Streamable HTTP<br/>Bearer token per user]
+    AGENT[Genie agent<br/>/api/chat · SSE stream<br/>MCP client of /mcp]
+    SVC[Service layer<br/>search · cart · orders · ETA]
+    GR[Guardrails<br/>diet · allergen · ₹2,000 · closed · injection]
+    SIM[Order status simulator]
+  end
+
+  DB[(Supabase Postgres)]
+  LLM[(LLM with tool calling)]
+
+  CD -- MCP --> MCP
+  UI -- rewrites /mcp, /api/* --> REST
+  UI -- SSE --> AGENT
+  AGENT -- MCP, user's token --> MCP
+  AGENT -- prompts --> LLM
+  MCP --> SVC
+  REST --> SVC
+  SVC --> GR
+  SVC --> SIM
+  SVC --> DB
+```
+
+Vercel rewrites `/mcp` and `/api/*` to the backend, so the **one live link** serves the UI, the
+MCP endpoint and the eval token endpoint.
+
+## 3. Data model
+
+```mermaid
+erDiagram
+  users ||--|| user_profiles : has
+  users ||--o{ api_tokens : owns
+  users ||--o| carts : has
+  carts ||--o{ cart_items : contains
+  users ||--o{ order_previews : requests
+  order_previews ||--o| orders : "confirms (1 order max)"
+  users ||--o{ orders : places
+  orders ||--o{ order_items : contains
+  orders ||--o{ order_events : timeline
+  restaurants ||--o{ dishes : serves
+  users ||--o{ conversations : chats
+  conversations ||--o{ messages : holds
+  users ||--o{ tool_calls : logged
+```
+
+Key choices (full DDL in `backend/db/migrations/001_init.sql`):
+
+| Choice | Why |
+|---|---|
+| Dataset ids kept as text PKs (`R001`, `D0001`) | Hidden tests call `get_menu R001`, `add_to_cart D0001` |
+| One active cart per user, one restaurant per cart | Matches real delivery apps; keeps ETA and fee simple |
+| `order_previews.id` **is** the confirmation id | Stored server-side with expiry, `used_at` and a `cart_hash` |
+| `orders.confirmation_id` is `UNIQUE` | Retrying `place_order` can never create two orders |
+| Delivery address snapshotted from the **profile** | No tool argument or restaurant text can change where food goes |
+| Item name and price snapshotted in `order_items` | Order history stays correct if the menu changes |
+| Tokens stored as SHA-256 hashes | A DB leak does not leak usable tokens |
+| RLS on, no policies | Supabase's public anon API can read nothing; backend owns access |
+| `tool_calls` log for every call | Powers the trace UI, evals (avg tool calls, latency) and debugging |
+
+## 4. Core rules (enforced in code)
+
+**Diet:** `jain` → `veg_type = veg AND jain_friendly`; `veg` → `veg`; `eggetarian` → `veg|egg`;
+`nonveg` → any.
+
+**Allergens:** a dish is blocked if `dish.allergens ∩ (profile.allergens ∪ session allergens) ≠ ∅`.
+
+**ETA:** `max(prep_minutes in cart) + travel`, travel = haversine(restaurant, user) km × minutes/km
++ fixed buffer. Constants live in one config file and are documented in the README.
+
+**Confirmation flow:**
+1. `preview_order` validates the cart (open restaurant, guardrails, totals), stores a preview with
+   `expires_at = now + 10 min`, and returns the `confirmation_id`.
+2. `place_order(confirmation_id)` succeeds only if the preview belongs to this user, is not expired,
+   not used, and `cart_hash` still matches the live cart. If `total > 2000`, it also needs
+   `confirm_high_value = true`.
+3. Genie adds a second gate: it calls `place_order` only after the user replies "yes" to a preview.
+
+**Injection defence:** restaurant text is returned inside an `untrusted_description` field. It is
+never put into the system prompt, and the LLM can't use it to bypass any gate, because the gates
+are not decided by the LLM.
+
+## 5. Order lifecycle
+
+`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`, plus `CANCELLED`, which is
+allowed only from `PLACED` or `ACCEPTED`.
+
+The simulator is **time-based and lazy**: status is computed from `placed_at` plus fixed offsets
+whenever an order is read, and missing `order_events` are written then. This works on a host that
+sleeps or restarts, where a background worker would miss ticks.
+
+## 6. Trade-offs (to be filled in as we go)
+
+- Lazy simulator instead of a background worker: survives sleeping free-tier hosts, but status only advances on reads.
+- Opaque tokens instead of JWT: revocable, one mechanism for web + MCP + eval; costs one DB lookup per request.
+- Agent as an MCP client of our own server: proves the MCP path end to end; adds one HTTP hop.
+- Raw SQL with psycopg instead of an ORM: every query is readable and explainable; more boilerplate.
