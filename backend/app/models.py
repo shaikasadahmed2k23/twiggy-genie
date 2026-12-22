@@ -204,3 +204,89 @@ class CartView(BaseModel):
     eta_minutes: int | None
     budget: int
     over_budget: bool
+
+
+# ---------- orders ----------
+
+OrderStatus = Literal["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"]
+
+
+class OrderLine(BaseModel):
+    """An item as previewed / ordered (name and price snapshotted)."""
+
+    dish_id: str
+    name: str
+    unit_price: int
+    quantity: int
+    line_total: int
+
+
+class OrderPreview(BaseModel):
+    """preview_order output. Show it to the user; pass confirmation_id to place_order only after a yes."""
+
+    confirmation_id: UUID
+    restaurant: CartRestaurant
+    items: list[OrderLine]
+    subtotal: int
+    delivery_fee: int
+    total: int
+    eta_minutes: int
+    requires_high_value_ack: bool
+    high_value_threshold: int
+    delivery_address: str  # from the profile; cannot be changed per order
+    budget: int
+    over_budget: bool
+    expires_at: datetime
+
+
+class PlaceOrderIn(BaseModel):
+    """place_order input. There is deliberately no address field: it always comes from the profile."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirmation_id: str = Field(min_length=1, max_length=64)
+    confirm_high_value: bool = False
+
+
+class OrderEvent(BaseModel):
+    """One step of the status timeline."""
+
+    status: OrderStatus
+    at: datetime
+
+
+class Order(BaseModel):
+    """A placed order with its live (lazily advanced) status and timeline."""
+
+    id: UUID
+    restaurant_id: str
+    restaurant_name: str
+    status: OrderStatus
+    items: list[OrderLine]
+    subtotal: int
+    delivery_fee: int
+    total: int
+    eta_minutes: int
+    estimated_delivery_at: datetime
+    delivery_address: str
+    placed_at: datetime
+    cancelled_at: datetime | None
+    can_cancel: bool
+    events: list[OrderEvent]
+
+
+class OrderSummary(BaseModel):
+    """A row in the order history."""
+
+    id: UUID
+    restaurant_name: str
+    status: OrderStatus
+    total: int
+    item_count: int
+    placed_at: datetime
+
+
+class OrderList(BaseModel):
+    """The caller's orders, newest first."""
+
+    orders: list[OrderSummary]

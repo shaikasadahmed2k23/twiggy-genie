@@ -14,3 +14,20 @@
 - Eval allergens are normalised conservatively ("nuts" means peanut + tree_nut); unknown values are kept, not dropped.
 
 **I checked / changed:** _(fill in)_
+
+## 2026-12-22: Commerce API (M2): guardrails, ETA, search, menu, cart, orders, simulator
+
+**AI wrote:** `services/{guardrails,eta,search,cart,orders,simulator}.py`, `app/clock.py`,
+`api/{restaurants,cart,orders}.py`, the new models in `app/models.py` and constants in `config.py`,
+and `tests/{test_guardrails,test_cart,test_orders}.py`.
+
+**Decisions to review:**
+- Search filters diet and allergens in Python via `guardrails.dish_block`, not in SQL, so "safe" is defined in one place.
+- Query matching: every word (minus filler words) must appear in restaurant name, cuisine or dish name.
+- Search ETA is per dish (that dish alone); a restaurant's `eta_minutes` is its fastest matching dish; `max_eta_minutes` drops dishes.
+- `preview_order` and `place_order` both re-run guardrails and the open check on the live cart (the profile may change in between).
+- New code `CART_EMPTY` (preview of an empty cart). Guardrail and flow rejections are HTTP 409; malformed or unknown confirmation is 400.
+- Order `estimated_delivery_at` = placed_at + eta_minutes; the simulator delivers at +240 s, so the two disagree by design.
+- Services use `app.clock.now()` (not the DB's `now()`) so tests can freeze time.
+
+**I checked / changed:** _(fill in)_

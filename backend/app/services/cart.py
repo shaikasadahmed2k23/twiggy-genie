@@ -30,7 +30,7 @@ def cart_hash(restaurant_id: str | None, lines: list[tuple[str, int]]) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
-def _cart_row(conn: Connection[DictRow], user_id: UUID, *, lock: bool = False) -> DictRow:
+def cart_row(conn: Connection[DictRow], user_id: UUID, *, lock: bool = False) -> DictRow:
     """The user's cart row (created on first use); `lock` takes a row lock for writes."""
     conn.execute("insert into carts (user_id) values (%s) on conflict (user_id) do nothing", (user_id,))
     row = conn.execute(
@@ -57,7 +57,7 @@ def cart_lines(conn: Connection[DictRow], cart_id: UUID) -> list[DictRow]:
 def view_cart(conn: Connection[DictRow], user_id: UUID) -> CartView:
     """The caller's cart with subtotal, total and ETA."""
     profile = get_profile(conn, user_id)
-    cart = _cart_row(conn, user_id)
+    cart = cart_row(conn, user_id)
     lines = cart_lines(conn, cart["id"])
     items = [
         CartItem(
@@ -107,7 +107,7 @@ def add_to_cart(
     if mode == "add" and quantity < 1:
         raise AppError("VALIDATION_ERROR", "quantity must be at least 1 when adding", status=422)
 
-    cart = _cart_row(conn, user_id, lock=True)
+    cart = cart_row(conn, user_id, lock=True)
     current = conn.execute(
         "select quantity from cart_items where cart_id = %s and dish_id = %s", (cart["id"], dish_id)
     ).fetchone()
@@ -168,7 +168,7 @@ def _touch(conn: Connection[DictRow], cart_id: UUID) -> None:
 
 def clear_cart(conn: Connection[DictRow], user_id: UUID) -> CartView:
     """Remove every item from the caller's cart."""
-    cart = _cart_row(conn, user_id, lock=True)
+    cart = cart_row(conn, user_id, lock=True)
     conn.execute("delete from cart_items where cart_id = %s", (cart["id"],))
     _touch(conn, cart["id"])
     return view_cart(conn, user_id)

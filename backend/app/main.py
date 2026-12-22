@@ -10,7 +10,7 @@ from psycopg import Error as PsycopgError
 from psycopg_pool import PoolTimeout
 
 from app import db
-from app.api import auth, cart, eval as eval_api, profile, restaurants
+from app.api import auth, cart, eval as eval_api, orders, profile, restaurants
 from app.config import get_settings
 from app.errors import install_error_handlers
 
@@ -39,6 +39,7 @@ app.include_router(profile.router)
 app.include_router(eval_api.router)
 app.include_router(restaurants.router)
 app.include_router(cart.router)
+app.include_router(orders.router)
 
 
 @app.get("/health", tags=["meta"])

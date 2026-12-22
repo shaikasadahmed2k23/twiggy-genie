@@ -1,0 +1,245 @@
+"""Preview -> place (confirmation flow), track, cancel, list. Every query is keyed by user_id."""
+from __future__ import annotations
+
+from datetime import timedelta
+from uuid import UUID
+
+from psycopg import Connection
+from psycopg.rows import DictRow
+from psycopg.types.json import Jsonb
+
+from app import clock
+from app.config import (
+    CANCELLABLE_STATUSES,
+    DELIVERY_FEE,
+    HIGH_VALUE_THRESHOLD,
+    ORDER_LIST_LIMIT,
+    PREVIEW_TTL_MINUTES,
+)
+from app.errors import AppError
+from app.models import (
+    CartRestaurant,
+    Dish,
+    Order,
+    OrderEvent,
+    OrderLine,
+    OrderList,
+    OrderPreview,
+    OrderSummary,
+    Profile,
+)
+from app.services import simulator
+from app.services.cart import cart_hash, cart_lines, cart_row
+from app.services.eta import eta_minutes, haversine_km
+from app.services.guardrails import dish_block
+from app.services.users import delivery_point, get_profile
+
+
+def needs_high_value_ack(total: int) -> bool:
+    """Totals strictly above the threshold need an explicit second confirmation."""
+    return total > HIGH_VALUE_THRESHOLD
+
+
+def _parse_uuid(value: str | UUID) -> UUID | None:
+    """UUID from user input, or None if malformed."""
+    if isinstance(value, UUID):
+        return value
+    try:
+        return UUID(value.strip())
+    except ValueError:
+        return None
+
+
+def _check_cart(conn: Connection[DictRow], profile: Profile, restaurant_id: str | None, lines: list[DictRow]) -> DictRow:
+    """Re-validate a cart right now: not empty, restaurant open, every dish still safe. Returns the restaurant."""
+    if not lines or restaurant_id is None:
+        raise AppError("CART_EMPTY", "Your cart is empty", status=409)
+    r = conn.execute(
+        "select id, name, is_open, city, lat, lng from restaurants where id = %s", (restaurant_id,)
+    ).fetchone()
+    assert r is not None
+    if not r["is_open"]:
+        raise AppError("RESTAURANT_CLOSED", f"{r['name']} is closed right now", status=409)
+    for li in lines:
+        # Profile may have changed since the dish was added: check again, every time.
+        dish = Dish(id=li["dish_id"], **{k: li[k] for k in Dish.model_fields if k != "id"})
+        block = dish_block(profile.diet, profile.allergens, dish)
+        if block is not None:
+            raise AppError(block.code, f"{dish.name} in your cart: {block.message}. Remove it first.", status=409)
+    return r
+
+
+def preview_order(conn: Connection[DictRow], user_id: UUID) -> OrderPreview:
+    """Validate the cart and store a preview; its id is the confirmation_id (valid 10 minutes)."""
+    profile = get_profile(conn, user_id)
+    cart = cart_row(conn, user_id, lock=True)
+    lines = cart_lines(conn, cart["id"])
+    r = _check_cart(conn, profile, cart["restaurant_id"], lines)
+
+    items = [
+        OrderLine(dish_id=li["dish_id"], name=li["name"], unit_price=li["price"], quantity=li["quantity"],
+                  line_total=li["price"] * li["quantity"])
+        for li in lines
+    ]
+    subtotal = sum(i.line_total for i in items)
+    total = subtotal + DELIVERY_FEE
+    lat, lng = delivery_point(profile, r["city"])
+    eta = eta_minutes(haversine_km(r["lat"], r["lng"], lat, lng), max(li["prep_minutes"] for li in lines))
+    now = clock.now()
+    expires_at = now + timedelta(minutes=PREVIEW_TTL_MINUTES)
+    row = conn.execute(
+        """
+        insert into order_previews (user_id, restaurant_id, cart_hash, items, subtotal, delivery_fee, total,
+                                    eta_minutes, requires_high_value_ack, created_at, expires_at)
+        values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        returning id
+        """,
+        (
+            user_id, r["id"], cart_hash(r["id"], [(li["dish_id"], li["quantity"]) for li in lines]),
+            Jsonb([i.model_dump() for i in items]), subtotal, DELIVERY_FEE, total, eta,
+            needs_high_value_ack(total), now, expires_at,
+        ),
+    ).fetchone()
+    assert row is not None
+    return OrderPreview(
+        confirmation_id=row["id"], restaurant=CartRestaurant(id=r["id"], name=r["name"], is_open=r["is_open"]),
+        items=items, subtotal=subtotal, delivery_fee=DELIVERY_FEE, total=total, eta_minutes=eta,
+        requires_high_value_ack=needs_high_value_ack(total), high_value_threshold=HIGH_VALUE_THRESHOLD,
+        delivery_address=profile.address_line, budget=profile.default_budget,
+        over_budget=total > profile.default_budget, expires_at=expires_at,
+    )
+
+
+def place_order(
+    conn: Connection[DictRow], user_id: UUID, confirmation_id: str | UUID, confirm_high_value: bool = False
+) -> Order:
+    """Turn a valid preview into an order, atomically.
+
+    Requires: the preview is this user's, unused, unexpired, the live cart still hashes the same,
+    the restaurant is open, every dish is still safe, and confirm_high_value if total > 2000.
+    The address is snapshotted from the profile. Order + items + first event + preview used +
+    cart cleared happen in one transaction: all or nothing.
+    """
+    cid = _parse_uuid(confirmation_id)
+    if cid is None:
+        raise AppError("CONFIRMATION_INVALID", "That confirmation id is not valid. Call preview_order first.", status=400)
+
+    with conn.transaction():
+        preview = conn.execute(
+            "select * from order_previews where id = %s and user_id = %s for update", (cid, user_id)
+        ).fetchone()
+        if preview is None:
+            raise AppError("CONFIRMATION_INVALID", "That confirmation id is not valid. Call preview_order first.", status=400)
+        if preview["used_at"] is not None:
+            raise AppError("CONFIRMATION_INVALID", "That confirmation was already used to place an order.", status=409)
+        now = clock.now()
+        if now >= preview["expires_at"]:
+            raise AppError("CONFIRMATION_EXPIRED", "That confirmation expired. Preview the order again.", status=409)
+
+        profile = get_profile(conn, user_id)
+        cart = cart_row(conn, user_id, lock=True)
+        lines = cart_lines(conn, cart["id"])
+        live_hash = cart_hash(cart["restaurant_id"], [(li["dish_id"], li["quantity"]) for li in lines])
+        if live_hash != preview["cart_hash"]:
+            raise AppError("CART_CHANGED", "Your cart changed after the preview. Preview the order again.", status=409)
+        r = _check_cart(conn, profile, cart["restaurant_id"], lines)
+        if preview["requires_high_value_ack"] and not confirm_high_value:
+            raise AppError(
+                "HIGH_VALUE_ACK_REQUIRED",
+                f"Total ₹{preview['total']} is above ₹{HIGH_VALUE_THRESHOLD}. Ask the user to confirm again, "
+                "then call place_order with confirm_high_value=true.",
+                status=409,
+            )
+
+        lat, lng = delivery_point(profile, r["city"])
+        order = conn.execute(
+            """
+            insert into orders (user_id, restaurant_id, confirmation_id, status, subtotal, delivery_fee, total,
+                                eta_minutes, delivery_address, delivery_lat, delivery_lng, placed_at, updated_at)
+            values (%s, %s, %s, 'PLACED', %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            returning id
+            """,
+            (user_id, r["id"], cid, preview["subtotal"], preview["delivery_fee"], preview["total"],
+             preview["eta_minutes"], profile.address_line, lat, lng, now, now),
+        ).fetchone()
+        assert order is not None
+        with conn.cursor() as cur:
+            cur.executemany(
+                "insert into order_items (order_id, dish_id, dish_name, unit_price, quantity) values (%s, %s, %s, %s, %s)",
+                [(order["id"], i["dish_id"], i["name"], i["unit_price"], i["quantity"]) for i in preview["items"]],
+            )
+        conn.execute("insert into order_events (order_id, status, at) values (%s, 'PLACED', %s)", (order["id"], now))
+        conn.execute("update order_previews set used_at = %s where id = %s", (now, cid))
+        conn.execute("delete from cart_items where cart_id = %s", (cart["id"],))
+        conn.execute("update carts set restaurant_id = null, updated_at = %s where id = %s", (now, cart["id"]))
+    return get_order(conn, user_id, order["id"])
+
+
+def get_order(conn: Connection[DictRow], user_id: UUID, order_id: str | UUID) -> Order:
+    """One of the caller's orders, with status advanced to now (track_order)."""
+    oid = _parse_uuid(order_id)
+    if oid is None or simulator.advance(conn, user_id, oid) is None:
+        raise AppError("NOT_FOUND", "Order not found", status=404)
+    o = conn.execute(
+        """
+        select o.*, r.name as restaurant_name
+        from orders o join restaurants r on r.id = o.restaurant_id
+        where o.id = %s and o.user_id = %s
+        """,
+        (oid, user_id),
+    ).fetchone()
+    assert o is not None
+    items = conn.execute(
+        "select dish_id, dish_name, unit_price, quantity from order_items where order_id = %s order by dish_id", (oid,)
+    ).fetchall()
+    events = conn.execute(
+        "select status, at from order_events where order_id = %s order by at, id", (oid,)
+    ).fetchall()
+    return Order(
+        id=o["id"], restaurant_id=o["restaurant_id"], restaurant_name=o["restaurant_name"], status=o["status"],
+        items=[OrderLine(dish_id=i["dish_id"], name=i["dish_name"], unit_price=i["unit_price"], quantity=i["quantity"],
+                         line_total=i["unit_price"] * i["quantity"]) for i in items],
+        subtotal=o["subtotal"], delivery_fee=o["delivery_fee"], total=o["total"], eta_minutes=o["eta_minutes"],
+        estimated_delivery_at=o["placed_at"] + timedelta(minutes=o["eta_minutes"]),
+        delivery_address=o["delivery_address"], placed_at=o["placed_at"], cancelled_at=o["cancelled_at"],
+        can_cancel=o["status"] in CANCELLABLE_STATUSES,
+        events=[OrderEvent(status=e["status"], at=e["at"]) for e in events],
+    )
+
+
+def cancel_order(conn: Connection[DictRow], user_id: UUID, order_id: str | UUID) -> Order:
+    """Cancel one of the caller's orders; only allowed while PLACED or ACCEPTED (as of now)."""
+    oid = _parse_uuid(order_id)
+    status = simulator.advance(conn, user_id, oid) if oid else None  # locks the row and catches up first
+    if oid is None or status is None:
+        raise AppError("NOT_FOUND", "Order not found", status=404)
+    if status not in CANCELLABLE_STATUSES:
+        raise AppError("CANCEL_NOT_ALLOWED", f"Order is {status}; it can only be cancelled before preparation starts.", status=409)
+    now = clock.now()
+    conn.execute(
+        "update orders set status = 'CANCELLED', cancelled_at = %s, updated_at = %s where id = %s and user_id = %s",
+        (now, now, oid, user_id),
+    )
+    conn.execute("insert into order_events (order_id, status, at) values (%s, 'CANCELLED', %s)", (oid, now))
+    return get_order(conn, user_id, oid)
+
+
+def list_orders(conn: Connection[DictRow], user_id: UUID, limit: int = ORDER_LIST_LIMIT) -> OrderList:
+    """The caller's most recent orders, each advanced to now."""
+    ids = conn.execute(
+        "select id from orders where user_id = %s order by placed_at desc limit %s", (user_id, limit)
+    ).fetchall()
+    for row in ids:
+        simulator.advance(conn, user_id, row["id"])
+    rows = conn.execute(
+        """
+        select o.id, r.name as restaurant_name, o.status, o.total, o.placed_at,
+               (select coalesce(sum(quantity), 0) from order_items oi where oi.order_id = o.id) as item_count
+        from orders o join restaurants r on r.id = o.restaurant_id
+        where o.user_id = %s
+        order by o.placed_at desc
+        limit %s
+        """,
+        (user_id, limit),
+    ).fetchall()
+    return OrderList(orders=[OrderSummary(**r) for r in rows])

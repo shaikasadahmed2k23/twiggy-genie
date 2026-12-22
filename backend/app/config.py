@@ -107,3 +107,18 @@ SEARCH_MAX_LIMIT = 50
 SEARCH_DISHES_PER_RESTAURANT = 5   # top safe matches returned inline, to save a get_menu call
 MAX_ITEM_QUANTITY = 50             # matches the cart_items check constraint
 DELIVERY_FEE = 0                   # flat; 0 for now so total == subtotal and budget checks are unambiguous
+
+# ---------- orders ----------
+PREVIEW_TTL_MINUTES = 10           # a confirmation_id is valid this long
+HIGH_VALUE_THRESHOLD = 2000        # totals ABOVE this (rupees) need confirm_high_value=true
+ORDER_LIST_LIMIT = 20
+
+# Lazy, time-based lifecycle: seconds after placed_at at which each status is reached.
+STATUS_OFFSETS_SECONDS: tuple[tuple[str, int], ...] = (
+    ("PLACED", 0),
+    ("ACCEPTED", 20),
+    ("PREPARING", 60),
+    ("OUT_FOR_DELIVERY", 120),
+    ("DELIVERED", 240),
+)
+CANCELLABLE_STATUSES = frozenset({"PLACED", "ACCEPTED"})
