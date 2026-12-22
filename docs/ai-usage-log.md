@@ -46,3 +46,13 @@ and `tests/{test_guardrails,test_cart,test_orders}.py`.
 - Tests apply migrations 002+ inside the rolled-back test transaction, so they pass even before the DB is migrated.
 
 **I checked / changed:** _(fill in)_
+
+## Commit-on-error made opt-in
+
+**AI wrote:** `AppError(..., commit=False)` flag; `get_conn` rolls back on every exception again and commits
+only for `AppError(commit=True)`. `add_to_cart` sets it only on a guardrail rejection when that same call
+added new session allergens. The test override mirrors the rule. Tests: `get_conn` against a fake pool
+(plain AppError, opted-in AppError, other exception, success) and a write-then-AppError route that leaves
+the profile unchanged.
+
+**I checked / changed:** _(fill in)_

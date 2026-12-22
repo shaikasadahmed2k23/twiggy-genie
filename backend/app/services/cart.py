@@ -124,7 +124,8 @@ def add_to_cart(
 
     cart = cart_row(conn, user_id, lock=True)
     session = avoid_set(cart["session_allergens"], normalize_allergens(exclude_allergens or []))
-    if session != sorted(cart["session_allergens"]):
+    declared = session != sorted(cart["session_allergens"])
+    if declared:
         conn.execute("update carts set session_allergens = %s where id = %s", (session, cart["id"]))
     current = conn.execute(
         "select quantity from cart_items where cart_id = %s and dish_id = %s", (cart["id"], dish_id)
@@ -140,7 +141,8 @@ def add_to_cart(
     dish = Dish(**{k: row[k] for k in Dish.model_fields})
     block = dish_block(profile.diet, avoid_set(profile.allergens, session), dish)
     if block is not None:
-        raise AppError(block.code, f"{dish.name} can't be added: {block.message}", status=409)
+        # Keep a declaration made in this call even though the add itself is refused.
+        raise AppError(block.code, f"{dish.name} can't be added: {block.message}", status=409, commit=declared)
     if not row["r_is_open"]:
         raise AppError("RESTAURANT_CLOSED", f"{row['r_name']} is closed right now", status=409)
 

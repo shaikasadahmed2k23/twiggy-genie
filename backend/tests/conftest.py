@@ -2,7 +2,7 @@
 so they can point at the real (Supabase) database and leave nothing behind."""
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import psycopg
@@ -38,28 +38,38 @@ def db_conn() -> Iterator[Connection[DictRow]]:
         conn.close()
 
 
-@pytest.fixture
-def client(db_conn: Connection[DictRow]) -> Iterator[TestClient]:
-    """TestClient whose requests all share db_conn (no lifespan, so no real pool is opened)."""
-    from app.db import get_conn
-    from app.main import app
+def savepoint_override(db_conn: Connection[DictRow]) -> Callable[[], Iterator[Connection[DictRow]]]:
+    """A get_conn replacement that hands each request db_conn inside a savepoint, with the same
+    rules as app.db.get_conn: keep the writes on success or on AppError(commit=True), undo them
+    on any other exception."""
 
     def _override() -> Iterator[Connection[DictRow]]:
-        """Hand every request the test's connection inside a savepoint, with the same rules as
-        app.db.get_conn: keep the writes on success or AppError, undo them on any other error."""
+        """One savepoint per request."""
         tx = db_conn.transaction()
         tx.__enter__()
         try:
             yield db_conn
-        except AppError:
-            tx.__exit__(None, None, None)
+        except AppError as exc:
+            if exc.commit:
+                tx.__exit__(None, None, None)
+            else:
+                tx.__exit__(type(exc), exc, exc.__traceback__)
             raise
         except BaseException as exc:
             tx.__exit__(type(exc), exc, exc.__traceback__)
             raise
         tx.__exit__(None, None, None)
 
-    app.dependency_overrides[get_conn] = _override
+    return _override
+
+
+@pytest.fixture
+def client(db_conn: Connection[DictRow]) -> Iterator[TestClient]:
+    """TestClient whose requests all share db_conn (no lifespan, so no real pool is opened)."""
+    from app.db import get_conn
+    from app.main import app
+
+    app.dependency_overrides[get_conn] = savepoint_override(db_conn)
     try:
         yield TestClient(app)
     finally:

@@ -189,7 +189,9 @@ def test_profile_change_after_preview_blocks_place(client: TestClient, db_conn: 
 # ---------- isolation ----------
 
 
-def test_user_b_cannot_see_or_touch_a_orders(client: TestClient, db_conn: Connection[DictRow]) -> None:
+def test_user_b_cannot_see_or_touch_a_orders(
+    client: TestClient, db_conn: Connection[DictRow], frozen: FrozenClock
+) -> None:
     """B sees no cart, no orders; A's order and A's confirmation id are NOT_FOUND / INVALID for B."""
     a, b = new_eval_token(client, diet="nonveg"), new_eval_token(client, diet="nonveg")
     _fill(client, a, db_conn)

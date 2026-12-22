@@ -44,19 +44,18 @@ def close_pool() -> None:
 def get_conn() -> Iterator[Connection[DictRow]]:
     """FastAPI dependency: one connection and one transaction per request.
 
-    Commits when the handler returns normally AND when it raises an AppError: a domain error
-    is an expected outcome, and writes made before it are deliberate (e.g. an allergen declared
-    on a rejected add_to_cart must still be remembered). Any other exception rolls back.
-    Rule for services: never leave a half-done multi-step write before raising AppError; wrap
-    such steps in conn.transaction() (place_order does). Services never call commit() themselves.
+    Commits when the handler returns normally; ANY exception rolls back, except an AppError
+    raised with commit=True (opt-in, for deliberate writes before a rejection, e.g. an allergen
+    declared on a rejected add_to_cart). Services never call commit() themselves.
     """
     if _pool is None:
         raise RuntimeError("DB pool is not open")
     with _pool.connection() as conn:
         try:
             yield conn
-        except AppError:
-            conn.commit()
+        except AppError as exc:
+            if exc.commit:
+                conn.commit()
             raise
 
 

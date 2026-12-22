@@ -8,14 +8,20 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 
 class AppError(Exception):
-    """A domain error with a stable machine-readable code and an HTTP status."""
+    """A domain error with a stable machine-readable code and an HTTP status.
 
-    def __init__(self, code: str, message: str, status: int = 400) -> None:
-        """Store code, human message and HTTP status."""
+    commit=True asks get_conn to keep the request's writes despite the error. Use it only when a
+    write made before the error is deliberate (an allergen declared on a rejected add_to_cart);
+    by default every error rolls the request back.
+    """
+
+    def __init__(self, code: str, message: str, status: int = 400, *, commit: bool = False) -> None:
+        """Store code, human message, HTTP status and whether to commit anyway."""
         super().__init__(message)
         self.code = code
         self.message = message
         self.status = status
+        self.commit = commit
 
 
 def error_body(code: str, message: str) -> dict[str, dict[str, str]]:
