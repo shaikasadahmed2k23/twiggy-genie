@@ -58,6 +58,12 @@ CITY_ALIASES: dict[str, str] = {"bangalore": "Bengaluru", "bombay": "Mumbai", "n
 DEFAULT_CITY = "Bengaluru"
 DEFAULT_BUDGET = 500
 
+# ---------- ETA ----------
+# eta = ceil(haversine_km(restaurant, user) * TRAVEL_MIN_PER_KM + ETA_BUFFER_MIN + max prep_minutes)
+TRAVEL_MIN_PER_KM = 3     # city traffic: ~20 km/h door to door
+ETA_BUFFER_MIN = 5        # rider pickup + handover
+EARTH_RADIUS_KM = 6371.0
+
 
 class Settings(BaseSettings):
     """Secrets and environment-specific values. Never hard-code these."""
