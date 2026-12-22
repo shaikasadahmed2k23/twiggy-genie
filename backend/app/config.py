@@ -73,6 +73,8 @@ class Settings(BaseSettings):
     )
 
     database_url: SecretStr
+    # Test suite only (separate database). The app itself never reads it.
+    test_database_url: SecretStr | None = None
     token_pepper: SecretStr = Field(min_length=16)
     cors_origins: str = "http://localhost:3000"
     backend_url: str = "http://localhost:8000"

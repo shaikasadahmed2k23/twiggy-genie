@@ -71,3 +71,12 @@ DB. Fixed (the fixture opens the outer transaction; the override refuses to run 
 users deleted by their creation window, and a full run verified to leave 0 rows.
 
 **I checked / changed:** _(fill in)_
+
+## Separate test database
+
+**AI wrote:** `TEST_DATABASE_URL` setting (test-only), a `pytest_configure` check that refuses to start if it is
+missing or names the same database as `DATABASE_URL` (host, port, db name, user; URLs never printed), and
+repointing of the cached settings so every connection in the test process uses the test database.
+README testing section, `.env.example` entry.
+
+**I checked / changed:** _(fill in)_

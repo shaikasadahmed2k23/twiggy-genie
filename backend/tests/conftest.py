@@ -1,5 +1,6 @@
-"""Test fixtures. DB tests run inside one transaction per test that is ALWAYS rolled back,
-so they can point at the real (Supabase) database and leave nothing behind."""
+"""Test fixtures. Tests use ONLY TEST_DATABASE_URL (a separate database) and refuse to start
+without it or if it equals DATABASE_URL. Each test also runs in one transaction that is ALWAYS
+rolled back, so it leaves nothing behind even in the test database."""
 from __future__ import annotations
 
 import os
@@ -13,7 +14,8 @@ from fastapi.testclient import TestClient
 from psycopg import Connection
 from psycopg.pq import TransactionStatus
 from psycopg.rows import DictRow, dict_row
-from pydantic import ValidationError
+from psycopg.conninfo import conninfo_to_dict
+from pydantic import SecretStr, ValidationError
 
 from app.config import get_settings
 from app.errors import AppError
@@ -38,12 +40,61 @@ select md5(coalesce(string_agg(x, ',' order by x), '')) as fp from (
 """
 
 
-def _dsn() -> str:
-    """The test database URL, or skip the test when none is configured."""
+def _same_database(a: str, b: str) -> bool:
+    """True if two Postgres URLs point at the same database (same host, port, db name and user;
+    on Supabase's shared pooler hosts the user carries the project ref)."""
+    if a.strip() == b.strip():
+        return True
     try:
-        return get_settings().database_url.get_secret_value()
-    except ValidationError:
-        pytest.skip("DATABASE_URL / TOKEN_PEPPER not configured")
+        da, db_ = conninfo_to_dict(a), conninfo_to_dict(b)
+    except psycopg.ProgrammingError:
+        return False
+    keys = ("host", "port", "dbname", "user")
+    defaults = {"port": "5432", "dbname": "postgres"}
+    return all(str(da.get(k) or defaults.get(k, "")) == str(db_.get(k) or defaults.get(k, "")) for k in keys)
+
+
+def _test_dsn_or_refuse() -> str:
+    """TEST_DATABASE_URL, after checking it is set and is not the production DATABASE_URL.
+    Never echoes either URL."""
+    try:
+        settings = get_settings()
+    except ValidationError as exc:
+        fields = ", ".join(".".join(str(p) for p in e["loc"]).upper() for e in exc.errors())
+        raise pytest.UsageError(f"Settings in .env are invalid or missing: {fields}") from None
+    if settings.test_database_url is None or not settings.test_database_url.get_secret_value().strip():
+        raise pytest.UsageError(
+            "TEST_DATABASE_URL is not set. Tests never run against DATABASE_URL: add TEST_DATABASE_URL "
+            "(a separate Supabase project with migrations applied and the dataset seeded) to .env."
+        )
+    test_url = settings.test_database_url.get_secret_value()
+    if _same_database(test_url, settings.database_url.get_secret_value()):
+        raise pytest.UsageError(
+            "TEST_DATABASE_URL points at the same database as DATABASE_URL. Tests must never touch "
+            "the production database: point TEST_DATABASE_URL at a separate test project."
+        )
+    return test_url
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Refuse to run without a separate test database, then make the whole process use it.
+
+    Runs in the controller and in every xdist worker. Repointing the cached settings means that
+    even code that reads settings.database_url (e.g. the app's pool) gets the test database.
+    """
+    global _TEST_DSN
+    _TEST_DSN = _test_dsn_or_refuse()
+    get_settings().database_url = SecretStr(_TEST_DSN)
+
+
+_TEST_DSN: str | None = None
+
+
+def _dsn() -> str:
+    """The test database URL (checked in pytest_configure)."""
+    if _TEST_DSN is None:
+        raise RuntimeError("test database not configured; pytest_configure did not run")
+    return _TEST_DSN
 
 
 @pytest.fixture(scope="session")
