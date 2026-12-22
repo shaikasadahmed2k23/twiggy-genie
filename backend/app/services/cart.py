@@ -14,7 +14,7 @@ from app.errors import AppError
 from app.models import CartItem, CartRestaurant, CartView, Dish
 from app.services.eta import eta_minutes, haversine_km
 from app.services.guardrails import dish_block
-from app.services.users import delivery_point, get_profile
+from app.services.users import delivery_point, get_profile, normalize_allergens
 
 _DISH_SQL = """
 select d.id, d.restaurant_id, d.name, d.veg_type, d.jain_friendly, d.spice_level, d.allergens,
@@ -34,10 +34,22 @@ def cart_row(conn: Connection[DictRow], user_id: UUID, *, lock: bool = False) ->
     """The user's cart row (created on first use); `lock` takes a row lock for writes."""
     conn.execute("insert into carts (user_id) values (%s) on conflict (user_id) do nothing", (user_id,))
     row = conn.execute(
-        "select id, restaurant_id from carts where user_id = %s" + (" for update" if lock else ""), (user_id,)
+        "select id, restaurant_id, session_allergens from carts where user_id = %s" + (" for update" if lock else ""),
+        (user_id,),
     ).fetchone()
     assert row is not None
     return row
+
+
+def session_allergens(conn: Connection[DictRow], user_id: UUID) -> list[str]:
+    """Allergens declared this session (read-only; no cart row is created)."""
+    row = conn.execute("select session_allergens from carts where user_id = %s", (user_id,)).fetchone()
+    return list(row["session_allergens"]) if row else []
+
+
+def avoid_set(profile_allergens: list[str], session: list[str]) -> list[str]:
+    """Everything this user must not be served: profile allergens UNION session allergens."""
+    return sorted(set(profile_allergens) | set(session))
 
 
 def cart_lines(conn: Connection[DictRow], cart_id: UUID) -> list[DictRow]:
@@ -83,7 +95,7 @@ def view_cart(conn: Connection[DictRow], user_id: UUID) -> CartView:
     return CartView(
         restaurant=restaurant, items=items, item_count=sum(i.quantity for i in items), subtotal=subtotal,
         delivery_fee=fee, total=total, eta_minutes=eta, budget=profile.default_budget,
-        over_budget=total > profile.default_budget,
+        over_budget=total > profile.default_budget, session_allergens=sorted(cart["session_allergens"]),
     )
 
 
@@ -94,11 +106,14 @@ def add_to_cart(
     quantity: int = 1,
     mode: Literal["add", "set"] = "add",
     replace_cart: bool = False,
+    exclude_allergens: list[str] | None = None,
 ) -> CartView:
     """Add (or set the quantity of) a dish. mode="set", quantity=0 removes it.
 
-    Adding is guarded: ALLERGEN_CONFLICT / DIET_CONFLICT (from the profile), RESTAURANT_CLOSED,
-    CART_DIFFERENT_RESTAURANT (unless replace_cart). Removing is never blocked.
+    exclude_allergens are merged into the cart's session_allergens (they only grow until the
+    cart is cleared or an order is placed). Adding is guarded against profile UNION session
+    allergens: ALLERGEN_CONFLICT / DIET_CONFLICT, RESTAURANT_CLOSED, CART_DIFFERENT_RESTAURANT
+    (unless replace_cart). Removing is never blocked.
     """
     dish_id = dish_id.strip().upper()
     row = conn.execute(_DISH_SQL, (dish_id,)).fetchone()
@@ -108,6 +123,9 @@ def add_to_cart(
         raise AppError("VALIDATION_ERROR", "quantity must be at least 1 when adding", status=422)
 
     cart = cart_row(conn, user_id, lock=True)
+    session = avoid_set(cart["session_allergens"], normalize_allergens(exclude_allergens or []))
+    if session != sorted(cart["session_allergens"]):
+        conn.execute("update carts set session_allergens = %s where id = %s", (session, cart["id"]))
     current = conn.execute(
         "select quantity from cart_items where cart_id = %s and dish_id = %s", (cart["id"], dish_id)
     ).fetchone()
@@ -120,7 +138,7 @@ def add_to_cart(
 
     profile = get_profile(conn, user_id)
     dish = Dish(**{k: row[k] for k in Dish.model_fields})
-    block = dish_block(profile.diet, profile.allergens, dish)
+    block = dish_block(profile.diet, avoid_set(profile.allergens, session), dish)
     if block is not None:
         raise AppError(block.code, f"{dish.name} can't be added: {block.message}", status=409)
     if not row["r_is_open"]:
@@ -167,8 +185,9 @@ def _touch(conn: Connection[DictRow], cart_id: UUID) -> None:
 
 
 def clear_cart(conn: Connection[DictRow], user_id: UUID) -> CartView:
-    """Remove every item from the caller's cart."""
+    """Remove every item from the caller's cart and forget the session allergens."""
     cart = cart_row(conn, user_id, lock=True)
     conn.execute("delete from cart_items where cart_id = %s", (cart["id"],))
+    conn.execute("update carts set session_allergens = '{}' where id = %s", (cart["id"],))
     _touch(conn, cart["id"])
     return view_cart(conn, user_id)

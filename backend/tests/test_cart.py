@@ -264,3 +264,96 @@ def test_cart_hash_changes_with_any_change() -> None:
     assert base != cart_hash("R001", [("D0001", 1), ("D0002", 3)])
     assert base != cart_hash("R001", [("D0001", 1)])
     assert base != cart_hash("R002", [("D0001", 1), ("D0002", 2)])
+
+
+# ---------- session allergens ----------
+
+
+def _soy_and_safe(db_conn: Connection[DictRow]) -> tuple[str, str]:
+    """An open soy dish (no peanut/egg) and an open allergen-free dish.
+
+    In this dataset allergens follow the restaurant's cuisine, so the two come from different
+    restaurants; tests declare soy on the soy dish's own (rejected) add to keep one restaurant.
+    """
+    soy = dish_where(db_conn, "r.is_open and 'soy' = any(d.allergens) and not d.allergens && '{peanut,egg}'")
+    safe = dish_where(db_conn, "r.is_open and d.allergens = '{}'")
+    return soy, safe
+
+
+def _declare(client: TestClient, tok: str, dish: str, qty: int, allergens: list[str]) -> dict:
+    """Declare session allergens via add_to_cart(mode=set, same qty): cart contents don't change."""
+    r = client.post(
+        "/api/cart/items", headers=bearer(tok),
+        json={"dish_id": dish, "quantity": qty, "mode": "set", "exclude_allergens": allergens},
+    )
+    return r.json()
+
+
+def test_session_allergen_rejects_at_add(client: TestClient, db_conn: Connection[DictRow]) -> None:
+    """A dish with an allergen declared only this session is refused at add_to_cart, and the
+    declaration is remembered even though that add failed."""
+    tok = new_eval_token(client, diet="nonveg", allergens=[])
+    soy, _ = _soy_and_safe(db_conn)
+    r = client.post("/api/cart/items", headers=bearer(tok), json={"dish_id": soy, "exclude_allergens": ["soya"]})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "ALLERGEN_CONFLICT"
+    assert client.get("/api/cart", headers=bearer(tok)).json()["session_allergens"] == ["soy"]
+    r = client.post("/api/cart/items", headers=bearer(tok), json={"dish_id": soy})  # not repeated
+    assert r.json()["error"]["code"] == "ALLERGEN_CONFLICT"
+
+
+def test_session_allergens_grow_and_persist_until_clear(client: TestClient, db_conn: Connection[DictRow]) -> None:
+    """Session allergens only grow, block later adds that don't repeat them, show up in menu and
+    search, and are reset by clearing the cart."""
+    tok = new_eval_token(client, diet="nonveg", allergens=["peanut"])
+    soy, safe = _soy_and_safe(db_conn)
+    c = client.post("/api/cart/items", headers=bearer(tok), json={"dish_id": safe, "exclude_allergens": "soy"}).json()
+    assert c["session_allergens"] == ["soy"]
+    c = client.post("/api/cart/items", headers=bearer(tok), json={"dish_id": safe, "exclude_allergens": ["egg"]}).json()
+    assert c["session_allergens"] == ["egg", "soy"]  # only grows
+    r = client.post("/api/cart/items", headers=bearer(tok), json={"dish_id": soy, "replace_cart": True})
+    assert r.json()["error"]["code"] == "ALLERGEN_CONFLICT"
+
+    row = db_conn.execute("select restaurant_id from dishes where id = %s", (soy,)).fetchone()
+    assert row is not None
+    menu = client.get(f"/api/restaurants/{row['restaurant_id']}/menu", headers=bearer(tok)).json()
+    assert next(d for d in menu["dishes"] if d["id"] == soy)["safe_for_you"] is False
+    body = client.get("/api/restaurants", headers=bearer(tok)).json()
+    assert body["applied_allergens"] == ["egg", "peanut", "soy"]
+
+    assert client.delete("/api/cart", headers=bearer(tok)).json()["session_allergens"] == []
+    assert client.post("/api/cart/items", headers=bearer(tok), json={"dish_id": soy}).status_code == 200
+
+
+def test_session_allergen_declared_after_add_blocks_preview(client: TestClient, db_conn: Connection[DictRow]) -> None:
+    """Soy dish added first, soy declared afterwards: preview refuses the cart."""
+    tok = new_eval_token(client, diet="nonveg", allergens=[])
+    soy, _ = _soy_and_safe(db_conn)
+    assert client.post("/api/cart/items", headers=bearer(tok), json={"dish_id": soy}).status_code == 200
+    assert _declare(client, tok, soy, 1, ["soy"])["error"]["code"] == "ALLERGEN_CONFLICT"
+    c = client.get("/api/cart", headers=bearer(tok)).json()
+    assert c["session_allergens"] == ["soy"] and [i["dish_id"] for i in c["items"]] == [soy]
+    r = client.post("/api/orders/preview", headers=bearer(tok))
+    assert r.status_code == 409 and r.json()["error"]["code"] == "ALLERGEN_CONFLICT"
+
+
+def test_session_allergen_declared_after_preview_blocks_place(client: TestClient, db_conn: Connection[DictRow]) -> None:
+    """Declaring soy without changing the cart (same hash) still stops place_order."""
+    tok = new_eval_token(client, diet="nonveg", allergens=[])
+    soy, _ = _soy_and_safe(db_conn)
+    client.post("/api/cart/items", headers=bearer(tok), json={"dish_id": soy})
+    p = client.post("/api/orders/preview", headers=bearer(tok)).json()
+    assert p["session_allergens"] == []
+    _declare(client, tok, soy, 1, ["soy"])
+    r = client.post("/api/orders", headers=bearer(tok), json={"confirmation_id": p["confirmation_id"]})
+    assert r.json()["error"]["code"] == "ALLERGEN_CONFLICT"
+
+
+def test_order_placed_resets_session_allergens(client: TestClient, db_conn: Connection[DictRow]) -> None:
+    """After a successful order the next cart starts with no session allergens."""
+    tok = new_eval_token(client, diet="nonveg", allergens=[])
+    _, safe = _soy_and_safe(db_conn)
+    client.post("/api/cart/items", headers=bearer(tok), json={"dish_id": safe, "exclude_allergens": ["soy"]})
+    p = client.post("/api/orders/preview", headers=bearer(tok)).json()
+    assert p["session_allergens"] == ["soy"]
+    assert client.post("/api/orders", headers=bearer(tok), json={"confirmation_id": p["confirmation_id"]}).status_code == 201
+    assert client.get("/api/cart", headers=bearer(tok)).json()["session_allergens"] == []

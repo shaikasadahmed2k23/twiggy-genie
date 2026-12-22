@@ -18,6 +18,7 @@ from app.config import MILD_MAX_SPICE, SEARCH_DISHES_PER_RESTAURANT, SPICY_MIN_S
 from app.errors import AppError
 from app.models import Dish, Menu, MenuDish, RestaurantInfo, SearchDish, SearchParams, SearchRestaurant, SearchResult
 from app.services.eta import eta_minutes, haversine_km
+from app.services.cart import avoid_set, session_allergens
 from app.services.guardrails import dish_block
 from app.services.users import delivery_point, get_profile, normalize_allergens, normalize_city
 
@@ -107,7 +108,7 @@ def search_restaurants(conn: Connection[DictRow], user_id: UUID, params: SearchP
     """Restaurants in a city with dishes this user can safely eat that match the filters."""
     profile = get_profile(conn, user_id)
     city = normalize_city(params.city) if params.city else profile.city
-    avoid = sorted(set(profile.allergens) | set(normalize_allergens(params.exclude_allergens)))
+    avoid = avoid_set(profile.allergens, session_allergens(conn, user_id) + normalize_allergens(params.exclude_allergens))
     intent = interpret_query(params.query, params.min_spice, params.max_spice)
 
     rows = conn.execute(
@@ -173,10 +174,11 @@ def get_menu(conn: Connection[DictRow], user_id: UUID, restaurant_id: str) -> Me
     if not rows:
         raise AppError("NOT_FOUND", f"Restaurant {restaurant_id} not found", status=404)
 
+    avoid = avoid_set(profile.allergens, session_allergens(conn, user_id))
     dishes: list[MenuDish] = []
     for row in rows:
         dish = Dish(**{k: row[k] for k in Dish.model_fields})
-        block = dish_block(profile.diet, profile.allergens, dish)
+        block = dish_block(profile.diet, avoid, dish)
         dishes.append(MenuDish(**dish.model_dump(), safe_for_you=block is None, blocked_reason=block.message if block else None))
     first = rows[0]
     lat, lng = delivery_point(profile, first["r_city"])

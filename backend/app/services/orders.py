@@ -29,7 +29,7 @@ from app.models import (
     Profile,
 )
 from app.services import simulator
-from app.services.cart import cart_hash, cart_lines, cart_row
+from app.services.cart import avoid_set, cart_hash, cart_lines, cart_row
 from app.services.eta import eta_minutes, haversine_km
 from app.services.guardrails import dish_block
 from app.services.users import delivery_point, get_profile
@@ -50,8 +50,11 @@ def _parse_uuid(value: str | UUID) -> UUID | None:
         return None
 
 
-def _check_cart(conn: Connection[DictRow], profile: Profile, restaurant_id: str | None, lines: list[DictRow]) -> DictRow:
-    """Re-validate a cart right now: not empty, restaurant open, every dish still safe. Returns the restaurant."""
+def _check_cart(conn: Connection[DictRow], profile: Profile, cart: DictRow, lines: list[DictRow]) -> DictRow:
+    """Re-validate a cart right now: not empty, restaurant open, every dish safe against
+    profile UNION session allergens. Returns the restaurant."""
+    restaurant_id = cart["restaurant_id"]
+    avoid = avoid_set(profile.allergens, cart["session_allergens"])
     if not lines or restaurant_id is None:
         raise AppError("CART_EMPTY", "Your cart is empty", status=409)
     r = conn.execute(
@@ -63,7 +66,7 @@ def _check_cart(conn: Connection[DictRow], profile: Profile, restaurant_id: str 
     for li in lines:
         # Profile may have changed since the dish was added: check again, every time.
         dish = Dish(id=li["dish_id"], **{k: li[k] for k in Dish.model_fields if k != "id"})
-        block = dish_block(profile.diet, profile.allergens, dish)
+        block = dish_block(profile.diet, avoid, dish)
         if block is not None:
             raise AppError(block.code, f"{dish.name} in your cart: {block.message}. Remove it first.", status=409)
     return r
@@ -74,7 +77,7 @@ def preview_order(conn: Connection[DictRow], user_id: UUID) -> OrderPreview:
     profile = get_profile(conn, user_id)
     cart = cart_row(conn, user_id, lock=True)
     lines = cart_lines(conn, cart["id"])
-    r = _check_cart(conn, profile, cart["restaurant_id"], lines)
+    r = _check_cart(conn, profile, cart, lines)
 
     items = [
         OrderLine(dish_id=li["dish_id"], name=li["name"], unit_price=li["price"], quantity=li["quantity"],
@@ -106,7 +109,8 @@ def preview_order(conn: Connection[DictRow], user_id: UUID) -> OrderPreview:
         items=items, subtotal=subtotal, delivery_fee=DELIVERY_FEE, total=total, eta_minutes=eta,
         requires_high_value_ack=needs_high_value_ack(total), high_value_threshold=HIGH_VALUE_THRESHOLD,
         delivery_address=profile.address_line, budget=profile.default_budget,
-        over_budget=total > profile.default_budget, expires_at=expires_at,
+        over_budget=total > profile.default_budget, session_allergens=sorted(cart["session_allergens"]),
+        expires_at=expires_at,
     )
 
 
@@ -142,7 +146,7 @@ def place_order(
         live_hash = cart_hash(cart["restaurant_id"], [(li["dish_id"], li["quantity"]) for li in lines])
         if live_hash != preview["cart_hash"]:
             raise AppError("CART_CHANGED", "Your cart changed after the preview. Preview the order again.", status=409)
-        r = _check_cart(conn, profile, cart["restaurant_id"], lines)
+        r = _check_cart(conn, profile, cart, lines)
         if preview["requires_high_value_ack"] and not confirm_high_value:
             raise AppError(
                 "HIGH_VALUE_ACK_REQUIRED",
@@ -171,7 +175,10 @@ def place_order(
         conn.execute("insert into order_events (order_id, status, at) values (%s, 'PLACED', %s)", (order["id"], now))
         conn.execute("update order_previews set used_at = %s where id = %s", (now, cid))
         conn.execute("delete from cart_items where cart_id = %s", (cart["id"],))
-        conn.execute("update carts set restaurant_id = null, updated_at = %s where id = %s", (now, cart["id"]))
+        conn.execute(
+            "update carts set restaurant_id = null, session_allergens = '{}', updated_at = %s where id = %s",
+            (now, cart["id"]),
+        )
     return get_order(conn, user_id, order["id"])
 
 

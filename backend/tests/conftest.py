@@ -3,6 +3,7 @@ so they can point at the real (Supabase) database and leave nothing behind."""
 from __future__ import annotations
 
 from collections.abc import Iterator
+from pathlib import Path
 
 import psycopg
 import pytest
@@ -12,6 +13,10 @@ from psycopg.rows import DictRow, dict_row
 from pydantic import ValidationError
 
 from app.config import get_settings
+from app.errors import AppError
+
+
+MIGRATIONS = Path(__file__).resolve().parents[1] / "db" / "migrations"
 
 
 @pytest.fixture
@@ -23,6 +28,10 @@ def db_conn() -> Iterator[Connection[DictRow]]:
         pytest.skip("DATABASE_URL / TOKEN_PEPPER not configured")
     conn = psycopg.connect(dsn, row_factory=dict_row, prepare_threshold=None, connect_timeout=15)
     try:
+        # Migrations after 001 are idempotent; apply them inside this (rolled-back) transaction so
+        # tests run against the latest schema even before it has been applied to the database.
+        for sql_file in sorted(MIGRATIONS.glob("*.sql"))[1:]:
+            conn.execute(sql_file.read_text(encoding="utf-8"))  # type: ignore[arg-type]
         yield conn
     finally:
         conn.rollback()
@@ -36,8 +45,19 @@ def client(db_conn: Connection[DictRow]) -> Iterator[TestClient]:
     from app.main import app
 
     def _override() -> Iterator[Connection[DictRow]]:
-        """Hand every request the test's connection, without committing."""
-        yield db_conn
+        """Hand every request the test's connection inside a savepoint, with the same rules as
+        app.db.get_conn: keep the writes on success or AppError, undo them on any other error."""
+        tx = db_conn.transaction()
+        tx.__enter__()
+        try:
+            yield db_conn
+        except AppError:
+            tx.__exit__(None, None, None)
+            raise
+        except BaseException as exc:
+            tx.__exit__(type(exc), exc, exc.__traceback__)
+            raise
+        tx.__exit__(None, None, None)
 
     app.dependency_overrides[get_conn] = _override
     try:

@@ -8,6 +8,7 @@ from psycopg.rows import DictRow, dict_row
 from psycopg_pool import ConnectionPool
 
 from app.config import get_settings
+from app.errors import AppError
 
 _pool: ConnectionPool[Connection[DictRow]] | None = None
 
@@ -43,13 +44,20 @@ def close_pool() -> None:
 def get_conn() -> Iterator[Connection[DictRow]]:
     """FastAPI dependency: one connection and one transaction per request.
 
-    Commits if the request handler returns normally, rolls back if it raises.
-    Services never call commit() themselves.
+    Commits when the handler returns normally AND when it raises an AppError: a domain error
+    is an expected outcome, and writes made before it are deliberate (e.g. an allergen declared
+    on a rejected add_to_cart must still be remembered). Any other exception rolls back.
+    Rule for services: never leave a half-done multi-step write before raising AppError; wrap
+    such steps in conn.transaction() (place_order does). Services never call commit() themselves.
     """
     if _pool is None:
         raise RuntimeError("DB pool is not open")
     with _pool.connection() as conn:
-        yield conn
+        try:
+            yield conn
+        except AppError:
+            conn.commit()
+            raise
 
 
 def ping() -> bool:

@@ -19,7 +19,9 @@ def view_cart(user: CurrentUser, conn: DbConn) -> CartView:
 @router.post("/items")
 def add_item(body: AddToCartIn, user: CurrentUser, conn: DbConn) -> CartView:
     """Add or set a dish's quantity (mode="set", quantity=0 removes it)."""
-    return cart.add_to_cart(conn, user.id, body.dish_id, body.quantity, body.mode, body.replace_cart)
+    return cart.add_to_cart(
+        conn, user.id, body.dish_id, body.quantity, body.mode, body.replace_cart, body.exclude_allergens
+    )
 
 
 @router.delete("")

@@ -81,6 +81,14 @@ class RestaurantInfo(BaseModel):
     untrusted_description: str
 
 
+def split_allergen_list(v: object) -> object:
+    """Accept "soy,egg" as well as ["soy", "egg"] (handy in query strings and chat)."""
+    items = [v] if isinstance(v, str) else v
+    if isinstance(items, list):
+        return [part for item in items for part in str(item).split(",") if part.strip()]
+    return v
+
+
 class SearchParams(BaseModel):
     """Filters for search_restaurants. The profile's diet and allergens are ALWAYS applied on top."""
 
@@ -98,14 +106,7 @@ class SearchParams(BaseModel):
     open_only: bool = True
     limit: int = Field(SEARCH_DEFAULT_LIMIT, ge=1, le=SEARCH_MAX_LIMIT)
 
-    @field_validator("exclude_allergens", mode="before")
-    @classmethod
-    def _split_commas(cls, v: object) -> object:
-        """Accept "soy,egg" as well as ["soy", "egg"] (handy in query strings)."""
-        items = [v] if isinstance(v, str) else v
-        if isinstance(items, list):
-            return [part for item in items for part in str(item).split(",") if part.strip()]
-        return v
+    _split_commas = field_validator("exclude_allergens", mode="before")(split_allergen_list)
 
     @model_validator(mode="after")
     def _spice_range(self) -> "SearchParams":
@@ -172,6 +173,12 @@ class AddToCartIn(BaseModel):
     quantity: int = Field(1, ge=0, le=MAX_ITEM_QUANTITY)
     mode: Literal["add", "set"] = "add"
     replace_cart: bool = Field(False, description="Empty a cart from another restaurant first")
+    exclude_allergens: list[str] = Field(
+        default_factory=list, max_length=20,
+        description="Allergens declared this session; kept on the cart until it is cleared or ordered",
+    )
+
+    _split_commas = field_validator("exclude_allergens", mode="before")(split_allergen_list)
 
 
 class CartRestaurant(BaseModel):
@@ -208,6 +215,7 @@ class CartView(BaseModel):
     eta_minutes: int | None
     budget: int
     over_budget: bool
+    session_allergens: list[str]  # checked together with the profile's allergens
 
 
 # ---------- orders ----------
@@ -240,6 +248,7 @@ class OrderPreview(BaseModel):
     delivery_address: str  # from the profile; cannot be changed per order
     budget: int
     over_budget: bool
+    session_allergens: list[str]
     expires_at: datetime
 
 
