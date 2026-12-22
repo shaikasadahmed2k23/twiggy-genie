@@ -99,3 +99,11 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     """Load settings once per process."""
     return Settings()  # type: ignore[call-arg]
+
+
+# ---------- search & cart ----------
+SEARCH_DEFAULT_LIMIT = 10
+SEARCH_MAX_LIMIT = 50
+SEARCH_DISHES_PER_RESTAURANT = 5   # top safe matches returned inline, to save a get_menu call
+MAX_ITEM_QUANTITY = 50             # matches the cart_items check constraint
+DELIVERY_FEE = 0                   # flat; 0 for now so total == subtotal and budget checks are unambiguous

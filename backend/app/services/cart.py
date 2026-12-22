@@ -1,0 +1,174 @@
+"""One active cart per user, one restaurant per cart. Every query is keyed by the caller's user_id."""
+from __future__ import annotations
+
+import hashlib
+from typing import Literal
+from uuid import UUID
+
+from psycopg import Connection
+from psycopg.rows import DictRow
+
+from app import clock
+from app.config import DELIVERY_FEE, MAX_ITEM_QUANTITY
+from app.errors import AppError
+from app.models import CartItem, CartRestaurant, CartView, Dish
+from app.services.eta import eta_minutes, haversine_km
+from app.services.guardrails import dish_block
+from app.services.users import delivery_point, get_profile
+
+_DISH_SQL = """
+select d.id, d.restaurant_id, d.name, d.veg_type, d.jain_friendly, d.spice_level, d.allergens,
+       d.price, d.prep_minutes, d.rating, r.name as r_name, r.is_open as r_is_open
+from dishes d join restaurants r on r.id = d.restaurant_id
+where d.id = %s
+"""
+
+
+def cart_hash(restaurant_id: str | None, lines: list[tuple[str, int]]) -> str:
+    """sha256 over the restaurant and sorted (dish_id, qty) pairs; any change to the cart changes it."""
+    canonical = (restaurant_id or "") + "|" + ";".join(f"{d}:{q}" for d, q in sorted(lines))
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def _cart_row(conn: Connection[DictRow], user_id: UUID, *, lock: bool = False) -> DictRow:
+    """The user's cart row (created on first use); `lock` takes a row lock for writes."""
+    conn.execute("insert into carts (user_id) values (%s) on conflict (user_id) do nothing", (user_id,))
+    row = conn.execute(
+        "select id, restaurant_id from carts where user_id = %s" + (" for update" if lock else ""), (user_id,)
+    ).fetchone()
+    assert row is not None
+    return row
+
+
+def cart_lines(conn: Connection[DictRow], cart_id: UUID) -> list[DictRow]:
+    """Cart items joined with their dishes, in a stable order."""
+    return conn.execute(
+        """
+        select ci.dish_id, ci.quantity, d.name, d.price, d.veg_type, d.jain_friendly, d.spice_level,
+               d.allergens, d.prep_minutes, d.rating, d.restaurant_id
+        from cart_items ci join dishes d on d.id = ci.dish_id
+        where ci.cart_id = %s
+        order by ci.dish_id
+        """,
+        (cart_id,),
+    ).fetchall()
+
+
+def view_cart(conn: Connection[DictRow], user_id: UUID) -> CartView:
+    """The caller's cart with subtotal, total and ETA."""
+    profile = get_profile(conn, user_id)
+    cart = _cart_row(conn, user_id)
+    lines = cart_lines(conn, cart["id"])
+    items = [
+        CartItem(
+            dish_id=li["dish_id"], name=li["name"], unit_price=li["price"], quantity=li["quantity"],
+            line_total=li["price"] * li["quantity"], veg_type=li["veg_type"], spice_level=li["spice_level"],
+            allergens=li["allergens"], prep_minutes=li["prep_minutes"],
+        )
+        for li in lines
+    ]
+    restaurant: CartRestaurant | None = None
+    eta: int | None = None
+    if items and cart["restaurant_id"]:
+        r = conn.execute(
+            "select id, name, is_open, city, lat, lng from restaurants where id = %s", (cart["restaurant_id"],)
+        ).fetchone()
+        assert r is not None
+        restaurant = CartRestaurant(id=r["id"], name=r["name"], is_open=r["is_open"])
+        lat, lng = delivery_point(profile, r["city"])
+        eta = eta_minutes(haversine_km(r["lat"], r["lng"], lat, lng), max(i.prep_minutes for i in items))
+    subtotal = sum(i.line_total for i in items)
+    fee = DELIVERY_FEE if items else 0
+    total = subtotal + fee
+    return CartView(
+        restaurant=restaurant, items=items, item_count=sum(i.quantity for i in items), subtotal=subtotal,
+        delivery_fee=fee, total=total, eta_minutes=eta, budget=profile.default_budget,
+        over_budget=total > profile.default_budget,
+    )
+
+
+def add_to_cart(
+    conn: Connection[DictRow],
+    user_id: UUID,
+    dish_id: str,
+    quantity: int = 1,
+    mode: Literal["add", "set"] = "add",
+    replace_cart: bool = False,
+) -> CartView:
+    """Add (or set the quantity of) a dish. mode="set", quantity=0 removes it.
+
+    Adding is guarded: ALLERGEN_CONFLICT / DIET_CONFLICT (from the profile), RESTAURANT_CLOSED,
+    CART_DIFFERENT_RESTAURANT (unless replace_cart). Removing is never blocked.
+    """
+    dish_id = dish_id.strip().upper()
+    row = conn.execute(_DISH_SQL, (dish_id,)).fetchone()
+    if row is None:
+        raise AppError("NOT_FOUND", f"Dish {dish_id} not found", status=404)
+    if mode == "add" and quantity < 1:
+        raise AppError("VALIDATION_ERROR", "quantity must be at least 1 when adding", status=422)
+
+    cart = _cart_row(conn, user_id, lock=True)
+    current = conn.execute(
+        "select quantity from cart_items where cart_id = %s and dish_id = %s", (cart["id"], dish_id)
+    ).fetchone()
+
+    if mode == "set" and quantity == 0:
+        if current is not None:
+            conn.execute("delete from cart_items where cart_id = %s and dish_id = %s", (cart["id"], dish_id))
+            _touch(conn, cart["id"])
+        return view_cart(conn, user_id)
+
+    profile = get_profile(conn, user_id)
+    dish = Dish(**{k: row[k] for k in Dish.model_fields})
+    block = dish_block(profile.diet, profile.allergens, dish)
+    if block is not None:
+        raise AppError(block.code, f"{dish.name} can't be added: {block.message}", status=409)
+    if not row["r_is_open"]:
+        raise AppError("RESTAURANT_CLOSED", f"{row['r_name']} is closed right now", status=409)
+
+    has_items = conn.execute("select 1 from cart_items where cart_id = %s limit 1", (cart["id"],)).fetchone()
+    if has_items and cart["restaurant_id"] not in (None, dish.restaurant_id):
+        if not replace_cart:
+            raise AppError(
+                "CART_DIFFERENT_RESTAURANT",
+                "Your cart has items from another restaurant. Pass replace_cart=true to empty it first.",
+                status=409,
+            )
+        conn.execute("delete from cart_items where cart_id = %s", (cart["id"],))
+        current = None
+
+    new_qty = quantity + (current["quantity"] if current and mode == "add" else 0)
+    if new_qty > MAX_ITEM_QUANTITY:
+        raise AppError("VALIDATION_ERROR", f"At most {MAX_ITEM_QUANTITY} of one dish", status=422)
+    conn.execute(
+        """
+        insert into cart_items (cart_id, dish_id, quantity) values (%s, %s, %s)
+        on conflict (cart_id, dish_id) do update set quantity = excluded.quantity
+        """,
+        (cart["id"], dish_id, new_qty),
+    )
+    conn.execute(
+        "update carts set restaurant_id = %s, updated_at = %s where id = %s",
+        (dish.restaurant_id, clock.now(), cart["id"]),
+    )
+    return view_cart(conn, user_id)
+
+
+def _touch(conn: Connection[DictRow], cart_id: UUID) -> None:
+    """Bump updated_at, and forget the restaurant once the cart is empty."""
+    conn.execute(
+        """
+        update carts set updated_at = %s,
+          restaurant_id = case when exists (select 1 from cart_items where cart_id = %s) then restaurant_id end
+        where id = %s
+        """,
+        (clock.now(), cart_id, cart_id),
+    )
+
+
+def clear_cart(conn: Connection[DictRow], user_id: UUID) -> CartView:
+    """Remove every item from the caller's cart."""
+    cart = _cart_row(conn, user_id, lock=True)
+    conn.execute("delete from cart_items where cart_id = %s", (cart["id"],))
+    _touch(conn, cart["id"])
+    return view_cart(conn, user_id)

@@ -55,6 +55,17 @@ def city_centre(city: str) -> tuple[float | None, float | None]:
     return CITY_CENTRES.get(city, (None, None))
 
 
+def delivery_point(profile: Profile, fallback_city: str) -> tuple[float, float]:
+    """Where the food goes: the profile's coordinates, else the profile city's centre,
+    else the centre of fallback_city (the restaurant's city), else that city's first-listed centre."""
+    if profile.lat is not None and profile.lng is not None:
+        return profile.lat, profile.lng
+    for city in (profile.city, fallback_city):
+        if city in CITY_CENTRES:
+            return CITY_CENTRES[city]
+    return CITY_CENTRES[DEFAULT_CITY]
+
+
 # ---------- user creation & auth flows ----------
 
 

@@ -51,6 +51,18 @@ def bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def dish_where(conn: Connection[DictRow], condition: str) -> str:
+    """Id of the first dish (by id) matching a SQL condition over dishes d join restaurants r.
+
+    `condition` is a literal written in the test file, never user input.
+    """
+    row = conn.execute(
+        f"select d.id from dishes d join restaurants r on r.id = d.restaurant_id where {condition} order by d.id limit 1"
+    ).fetchone()
+    assert row is not None, f"no dish matches: {condition}"
+    return str(row["id"])
+
+
 def new_eval_token(client: TestClient, **profile: object) -> str:
     """Call the eval endpoint and return the token."""
     body = {"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 500, **profile}
