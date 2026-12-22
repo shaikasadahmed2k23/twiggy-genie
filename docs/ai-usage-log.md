@@ -31,3 +31,18 @@ and `tests/{test_guardrails,test_cart,test_orders}.py`.
 - Services use `app.clock.now()` (not the DB's `now()`) so tests can freeze time.
 
 **I checked / changed:** _(fill in)_
+
+## 2026-12-22: Fixes: search intent, session allergens, simulator clarity
+
+**AI wrote:** spice-intent parsing and ANY-match ranking in `services/search.py`; migration
+`002_session_allergens.sql` and session-allergen handling in cart, orders, search and menu;
+`simulated_delivery_at` / `demo_time_compressed` on orders; tests for each.
+
+**Decisions to review:**
+- `get_conn` now commits on `AppError` and rolls back on other exceptions, so an allergen declared on a
+  rejected add_to_cart is still stored. Services must not leave half-done writes before raising.
+- Session allergens also apply to search and menu flags (not only add, preview and place), so all of them agree.
+- Session allergens survive removing the last item and `replace_cart`; only clearing the cart or placing an order resets them.
+- Tests apply migrations 002+ inside the rolled-back test transaction, so they pass even before the DB is migrated.
+
+**I checked / changed:** _(fill in)_

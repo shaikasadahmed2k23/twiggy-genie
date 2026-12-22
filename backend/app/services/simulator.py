@@ -27,6 +27,11 @@ def timeline(placed_at: datetime, now: datetime) -> list[tuple[str, datetime]]:
     ]
 
 
+def simulated_delivery_at(placed_at: datetime) -> datetime:
+    """When the timeline reaches DELIVERED for an order placed at placed_at."""
+    return placed_at + timedelta(seconds=dict(STATUS_OFFSETS_SECONDS)["DELIVERED"])
+
+
 def status_at(placed_at: datetime, now: datetime) -> str:
     """The status an order should have at `now`."""
     return timeline(placed_at, now)[-1][0]

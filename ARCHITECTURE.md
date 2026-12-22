@@ -109,6 +109,10 @@ The simulator is **time-based and lazy**: status is computed from `placed_at` pl
 whenever an order is read, and missing `order_events` are written then. This works on a host that
 sleeps or restarts, where a background worker would miss ticks.
 
+The timeline runs in **compressed demo time** (delivered 4 minutes after placing), so orders return
+`eta_minutes` (the real estimate), `simulated_delivery_at` (when the demo timeline delivers) and
+`demo_time_compressed: true`.
+
 ## 6. Trade-offs (to be filled in as we go)
 
 - Lazy simulator instead of a background worker: survives sleeping free-tier hosts, but status only advances on reads.

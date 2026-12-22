@@ -226,6 +226,10 @@ def test_lifecycle_progresses_with_time(client: TestClient, db_conn: Connection[
         assert track()["status"] == status, f"at +{at}s"
 
     o = track()
+    assert o["demo_time_compressed"] is True
+    assert _ts(o["simulated_delivery_at"]) == T0 + timedelta(seconds=240)
+    assert _ts(o["estimated_delivery_at"]) == T0 + timedelta(minutes=o["eta_minutes"]) and o["eta_minutes"] > 4
+    assert _ts(o["events"][-1]["at"]) == _ts(o["simulated_delivery_at"])
     assert [e["status"] for e in o["events"]] == ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"]
     assert [_ts(e["at"]) - T0 for e in o["events"]] == [timedelta(seconds=s) for s in (0, 20, 60, 120, 240)]
     assert o["can_cancel"] is False
@@ -255,6 +259,7 @@ def test_cancel_rules(client: TestClient, db_conn: Connection[DictRow], frozen: 
     frozen.tick(600)  # cancelled orders never advance
     o = client.get(f"/api/orders/{early}", headers=bearer(tok)).json()
     assert o["status"] == "CANCELLED" and [e["status"] for e in o["events"]] == ["PLACED", "ACCEPTED", "CANCELLED"]
+    assert o["simulated_delivery_at"] is None
     again = client.post(f"/api/orders/{early}/cancel", headers=bearer(tok)).json()
     assert again["error"]["code"] == "CANCEL_NOT_ALLOWED"
 

@@ -124,3 +124,5 @@ STATUS_OFFSETS_SECONDS: tuple[tuple[str, int], ...] = (
     ("DELIVERED", 240),
 )
 CANCELLABLE_STATUSES = frozenset({"PLACED", "ACCEPTED"})
+# The lifecycle above runs in demo time (delivered in 4 min) while eta_minutes is the real estimate.
+DEMO_TIME_COMPRESSED = True

@@ -12,6 +12,7 @@ from app import clock
 from app.config import (
     CANCELLABLE_STATUSES,
     DELIVERY_FEE,
+    DEMO_TIME_COMPRESSED,
     HIGH_VALUE_THRESHOLD,
     ORDER_LIST_LIMIT,
     PREVIEW_TTL_MINUTES,
@@ -208,6 +209,8 @@ def get_order(conn: Connection[DictRow], user_id: UUID, order_id: str | UUID) ->
                          line_total=i["unit_price"] * i["quantity"]) for i in items],
         subtotal=o["subtotal"], delivery_fee=o["delivery_fee"], total=o["total"], eta_minutes=o["eta_minutes"],
         estimated_delivery_at=o["placed_at"] + timedelta(minutes=o["eta_minutes"]),
+        simulated_delivery_at=None if o["status"] == "CANCELLED" else simulator.simulated_delivery_at(o["placed_at"]),
+        demo_time_compressed=DEMO_TIME_COMPRESSED,
         delivery_address=o["delivery_address"], placed_at=o["placed_at"], cancelled_at=o["cancelled_at"],
         can_cancel=o["status"] in CANCELLABLE_STATUSES,
         events=[OrderEvent(status=e["status"], at=e["at"]) for e in events],

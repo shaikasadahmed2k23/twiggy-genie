@@ -279,8 +279,10 @@ class Order(BaseModel):
     subtotal: int
     delivery_fee: int
     total: int
-    eta_minutes: int
-    estimated_delivery_at: datetime
+    eta_minutes: int  # the real delivery estimate (travel + buffer + prep)
+    estimated_delivery_at: datetime  # placed_at + eta_minutes
+    simulated_delivery_at: datetime | None  # when the demo timeline marks it DELIVERED (None if cancelled)
+    demo_time_compressed: bool  # true: the status timeline runs faster than eta_minutes
     delivery_address: str
     placed_at: datetime
     cancelled_at: datetime | None
