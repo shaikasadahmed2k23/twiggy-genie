@@ -49,7 +49,8 @@ frontend/
   `{"error": {"code": "ALLERGEN_CONFLICT", "message": "..."}}`.
 - Codes: `ALLERGEN_CONFLICT`, `DIET_CONFLICT`, `RESTAURANT_CLOSED`, `CART_DIFFERENT_RESTAURANT`,
   `CONFIRMATION_INVALID`, `CONFIRMATION_EXPIRED`, `CART_CHANGED`, `HIGH_VALUE_ACK_REQUIRED`,
-  `NOT_FOUND`, `CANCEL_NOT_ALLOWED`.
+  `NOT_FOUND`, `CANCEL_NOT_ALLOWED`, `UNAUTHORIZED`, `INVALID_CREDENTIALS`, `EMAIL_TAKEN`,
+  `VALIDATION_ERROR`.
 - No secrets in code. Everything goes through `.env`, and `.env.example` is kept updated.
 - Small commits with clear messages. Run `pytest` before every commit.
 - After each feature, write a short note in `docs/ai-usage-log.md`: what AI wrote, what I checked or changed.

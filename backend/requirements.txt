@@ -1,0 +1,13 @@
+# Runtime
+fastapi==0.168.4
+uvicorn[standard]==0.58.0
+pydantic==2.14.4
+pydantic-settings==2.16.4
+email-validator==2.4.0
+psycopg[binary,pool]==3.3.10
+psycopg-pool==3.3.4
+argon2-cffi==25.1.0
+
+# Tests
+pytest==9.2.0
+httpx==0.29.0

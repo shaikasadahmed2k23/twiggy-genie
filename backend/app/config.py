@@ -1,0 +1,95 @@
+"""Settings (read from .env) and every tunable constant, in one place."""
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+# ---------- auth ----------
+WEB_TOKEN_TTL_HOURS = 24 * 30   # tokens from signup / login
+EVAL_TOKEN_TTL_HOURS = 24 * 7   # tokens from POST /api/eval/token
+TOKEN_BYTES = 32                # entropy of each opaque token (256 bits)
+TOKEN_PREFIX = "tg_"            # makes leaked tokens easy to spot in logs and secret scanners
+MIN_PASSWORD_LENGTH = 8
+
+# ---------- profile domain ----------
+# Allergen values exactly as they appear in the dataset (dishes.allergens).
+KNOWN_ALLERGENS: frozenset[str] = frozenset(
+    {"dairy", "gluten", "soy", "peanut", "tree_nut", "egg", "shellfish"}
+)
+# Common ways people write an allergen, mapped to dataset values. Ambiguous words map to
+# EVERY allergen they could mean ("nuts" -> peanut + tree_nut), so we err on the safe side.
+ALLERGEN_ALIASES: dict[str, tuple[str, ...]] = {
+    "peanuts": ("peanut",),
+    "groundnut": ("peanut",),
+    "groundnuts": ("peanut",),
+    "nut": ("peanut", "tree_nut"),
+    "nuts": ("peanut", "tree_nut"),
+    "tree nut": ("tree_nut",),
+    "tree nuts": ("tree_nut",),
+    "tree_nuts": ("tree_nut",),
+    "treenut": ("tree_nut",),
+    "milk": ("dairy",),
+    "lactose": ("dairy",),
+    "wheat": ("gluten",),
+    "eggs": ("egg",),
+    "soya": ("soy",),
+    "shellfish": ("shellfish",),
+    "prawn": ("shellfish",),
+    "prawns": ("shellfish",),
+    "shrimp": ("shellfish",),
+}
+
+# City centres (mean of the dataset's restaurant coordinates). Used as the delivery
+# location for eval users and for new users until they set an address.
+CITY_CENTRES: dict[str, tuple[float, float]] = {
+    "Bengaluru": (12.9680, 77.5871),
+    "Mumbai": (19.0590, 72.8782),
+    "Delhi": (28.6225, 77.2146),
+    "Hyderabad": (17.3892, 78.4804),
+    "Pune": (18.5116, 73.8745),
+    "Chennai": (13.0689, 80.2747),
+}
+CITY_ALIASES: dict[str, str] = {"bangalore": "Bengaluru", "bombay": "Mumbai", "new delhi": "Delhi", "madras": "Chennai"}
+DEFAULT_CITY = "Bengaluru"
+DEFAULT_BUDGET = 500
+
+
+class Settings(BaseSettings):
+    """Secrets and environment-specific values. Never hard-code these."""
+
+    model_config = SettingsConfigDict(
+        env_file=(REPO_ROOT / ".env", ".env"), env_file_encoding="utf-8", extra="ignore"
+    )
+
+    database_url: SecretStr
+    token_pepper: SecretStr = Field(min_length=16)
+    cors_origins: str = "http://localhost:3000"
+    backend_url: str = "http://localhost:8000"
+    gemini_api_key: SecretStr | None = None
+    groq_api_key: SecretStr | None = None
+    db_pool_min: int = 1
+    db_pool_max: int = 10
+
+    @field_validator("token_pepper")
+    @classmethod
+    def _reject_placeholder_pepper(cls, v: SecretStr) -> SecretStr:
+        """Refuse to start with the .env.example placeholder pepper."""
+        if v.get_secret_value() == "change-me":
+            raise ValueError("TOKEN_PEPPER is still the placeholder; set a long random value")
+        return v
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        """CORS_ORIGINS as a list (comma-separated in .env)."""
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Load settings once per process."""
+    return Settings()  # type: ignore[call-arg]
