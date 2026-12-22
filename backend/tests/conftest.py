@@ -2,6 +2,8 @@
 so they can point at the real (Supabase) database and leave nothing behind."""
 from __future__ import annotations
 
+import os
+import warnings
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -9,6 +11,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from psycopg import Connection
+from psycopg.pq import TransactionStatus
 from psycopg.rows import DictRow, dict_row
 from pydantic import ValidationError
 
@@ -19,19 +22,74 @@ from app.errors import AppError
 MIGRATIONS = Path(__file__).resolve().parents[1] / "db" / "migrations"
 
 
-@pytest.fixture
-def db_conn() -> Iterator[Connection[DictRow]]:
-    """A connection with an open transaction that is rolled back after the test."""
+# A fingerprint of the public schema (columns, indexes, constraints), to tell whether a migration
+# still changes anything.
+_SCHEMA_FINGERPRINT = """
+select md5(coalesce(string_agg(x, ',' order by x), '')) as fp from (
+  select table_name || '.' || column_name || ':' || data_type || ':' || is_nullable || ':'
+         || coalesce(column_default, '') as x
+    from information_schema.columns where table_schema = 'public'
+  union all
+  select indexdef from pg_indexes where schemaname = 'public'
+  union all
+  select conrelid::regclass::text || ':' || pg_get_constraintdef(oid)
+    from pg_constraint where connamespace = 'public'::regnamespace
+) s
+"""
+
+
+def _dsn() -> str:
+    """The test database URL, or skip the test when none is configured."""
     try:
-        dsn = get_settings().database_url.get_secret_value()
+        return get_settings().database_url.get_secret_value()
     except ValidationError:
         pytest.skip("DATABASE_URL / TOKEN_PEPPER not configured")
-    conn = psycopg.connect(dsn, row_factory=dict_row, prepare_threshold=None, connect_timeout=15)
-    try:
-        # Migrations after 001 are idempotent; apply them inside this (rolled-back) transaction so
-        # tests run against the latest schema even before it has been applied to the database.
+
+
+@pytest.fixture(scope="session")
+def pending_migrations() -> list[str]:
+    """SQL of the migrations after 001 that the database doesn't have yet (checked once per
+    process, i.e. once per xdist worker, in a transaction that is rolled back).
+
+    A migration counts as pending if running it changes the schema fingerprint. Migrations are
+    idempotent schema changes, so an applied one is a no-op and is skipped. This matters for
+    parallel runs: DDL takes an exclusive table lock held until rollback, so applying it in every
+    test would make the workers queue behind each other.
+    """
+    pending: list[str] = []
+    with psycopg.connect(_dsn(), row_factory=dict_row, prepare_threshold=None, connect_timeout=15) as conn:
         for sql_file in sorted(MIGRATIONS.glob("*.sql"))[1:]:
-            conn.execute(sql_file.read_text(encoding="utf-8"))  # type: ignore[arg-type]
+            sql_text = sql_file.read_text(encoding="utf-8")
+            before = conn.execute(_SCHEMA_FINGERPRINT).fetchone()
+            conn.execute(sql_text)  # type: ignore[arg-type]
+            if conn.execute(_SCHEMA_FINGERPRINT).fetchone() != before:
+                pending.append(sql_text)
+        conn.rollback()
+    if pending and os.environ.get("PYTEST_XDIST_WORKER"):
+        warnings.warn(
+            f"{len(pending)} migration(s) not applied to the database; tests apply them per test, "
+            "which takes table locks and serialises parallel workers. Apply them to run fast.",
+            stacklevel=1,
+        )
+    return pending
+
+
+@pytest.fixture
+def db_conn(pending_migrations: list[str]) -> Iterator[Connection[DictRow]]:
+    """A connection of this test's own, with an open transaction that is rolled back afterwards.
+
+    Each test (and so each xdist worker) has its own connection and never commits, so tests can
+    run in parallel against the real database without seeing each other's rows.
+    """
+    conn = psycopg.connect(_dsn(), row_factory=dict_row, prepare_threshold=None, connect_timeout=15)
+    try:
+        # Bring the schema up to date inside this (rolled-back) transaction, so tests run
+        # against the latest schema even before a migration has been applied to the database.
+        for sql_text in pending_migrations:
+            conn.execute(sql_text)  # type: ignore[arg-type]
+        # Open the outer transaction now. Without it, a request's conn.transaction() would be a
+        # real top-level transaction that COMMITS to the database instead of a savepoint.
+        conn.execute("select 1")
         yield conn
     finally:
         conn.rollback()
@@ -44,7 +102,9 @@ def savepoint_override(db_conn: Connection[DictRow]) -> Callable[[], Iterator[Co
     on any other exception."""
 
     def _override() -> Iterator[Connection[DictRow]]:
-        """One savepoint per request."""
+        """One savepoint per request (never a top-level transaction, which would commit)."""
+        if db_conn.info.transaction_status != TransactionStatus.INTRANS:
+            raise RuntimeError("test connection has no open transaction; refusing to commit to the DB")
         tx = db_conn.transaction()
         tx.__enter__()
         try:

@@ -56,3 +56,18 @@ added new session allergens. The test override mirrors the rule. Tests: `get_con
 the profile unchanged.
 
 **I checked / changed:** _(fill in)_
+
+## Declarations kept on every add rejection; parallel tests
+
+**AI wrote:** `commit=declared` on RESTAURANT_CLOSED, CART_DIFFERENT_RESTAURANT and the quantity limit too;
+the quantity check now runs before a `replace_cart` empties the cart, so a committed rejection never keeps
+half an add. Test for the closed-restaurant case. pytest-xdist (`pytest -n 4`), a `slow` marker on the ten
+longest end-to-end tests, and a per-worker check that applies only migrations the DB doesn't have yet
+(per-test DDL locked `carts` and serialised the workers).
+
+**Incident:** once 002 was on the DB, the test connection had no open transaction when the first request
+ran, so the request's `conn.transaction()` was a real transaction and committed 136 test users to the live
+DB. Fixed (the fixture opens the outer transaction; the override refuses to run outside one), the leaked
+users deleted by their creation window, and a full run verified to leave 0 rows.
+
+**I checked / changed:** _(fill in)_

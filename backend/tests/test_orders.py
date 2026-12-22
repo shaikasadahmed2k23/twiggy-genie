@@ -65,6 +65,7 @@ def _place(client: TestClient, tok: str, cid: str, **extra: object) -> object:
 # ---------- happy path ----------
 
 
+@pytest.mark.slow
 def test_preview_then_place(client: TestClient, db_conn: Connection[DictRow], frozen: FrozenClock) -> None:
     """Preview gives a 10-minute confirmation id; place creates the order with the profile address and clears the cart."""
     tok = new_eval_token(client, diet="nonveg", city="Pune")
@@ -103,6 +104,7 @@ def test_preview_empty_cart(client: TestClient) -> None:
 # ---------- confirmation failures ----------
 
 
+@pytest.mark.slow
 def test_cart_change_after_preview(client: TestClient, db_conn: Connection[DictRow]) -> None:
     """Changing the cart after preview invalidates it with CART_CHANGED (and nothing is ordered)."""
     tok = new_eval_token(client, diet="nonveg")
@@ -136,6 +138,7 @@ def test_preview_just_before_expiry_still_works(client: TestClient, db_conn: Con
     assert _place(client, tok, p["confirmation_id"]).status_code == 201  # type: ignore[attr-defined]
 
 
+@pytest.mark.slow
 def test_confirmation_used_twice(client: TestClient, db_conn: Connection[DictRow]) -> None:
     """The second place_order with the same id fails, even after refilling the same cart."""
     tok = new_eval_token(client, diet="nonveg")
@@ -157,6 +160,7 @@ def test_bogus_confirmation(client: TestClient, db_conn: Connection[DictRow], ci
     assert r.json()["error"]["code"] == "CONFIRMATION_INVALID"  # type: ignore[attr-defined]
 
 
+@pytest.mark.slow
 def test_high_value_needs_ack(client: TestClient, db_conn: Connection[DictRow]) -> None:
     """Above ₹2,000: preview flags it, place without ack fails (preview NOT consumed), with ack succeeds."""
     tok = new_eval_token(client, diet="nonveg", budget=5000)
@@ -189,6 +193,7 @@ def test_profile_change_after_preview_blocks_place(client: TestClient, db_conn: 
 # ---------- isolation ----------
 
 
+@pytest.mark.slow
 def test_user_b_cannot_see_or_touch_a_orders(
     client: TestClient, db_conn: Connection[DictRow], frozen: FrozenClock
 ) -> None:
@@ -212,6 +217,7 @@ def test_user_b_cannot_see_or_touch_a_orders(
 # ---------- lifecycle ----------
 
 
+@pytest.mark.slow
 def test_lifecycle_progresses_with_time(client: TestClient, db_conn: Connection[DictRow], frozen: FrozenClock) -> None:
     """PLACED -> ACCEPTED (+20s) -> PREPARING (+60s) -> OUT_FOR_DELIVERY (+120s) -> DELIVERED (+240s)."""
     tok = new_eval_token(client, diet="nonveg")
@@ -237,6 +243,7 @@ def test_lifecycle_progresses_with_time(client: TestClient, db_conn: Connection[
     assert o["can_cancel"] is False
 
 
+@pytest.mark.slow
 def test_lifecycle_backfills_missed_events(client: TestClient, db_conn: Connection[DictRow], frozen: FrozenClock) -> None:
     """If nobody reads the order for 5 minutes, one read writes every missed event at its scheduled time."""
     tok = new_eval_token(client, diet="nonveg")
@@ -249,6 +256,7 @@ def test_lifecycle_backfills_missed_events(client: TestClient, db_conn: Connecti
     assert len(o["events"]) == 5  # no duplicates from the second read
 
 
+@pytest.mark.slow
 def test_cancel_rules(client: TestClient, db_conn: Connection[DictRow], frozen: FrozenClock) -> None:
     """Cancel works while PLACED/ACCEPTED, is terminal, and fails once PREPARING."""
     tok = new_eval_token(client, diet="nonveg")

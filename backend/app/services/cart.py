@@ -141,25 +141,27 @@ def add_to_cart(
     dish = Dish(**{k: row[k] for k in Dish.model_fields})
     block = dish_block(profile.diet, avoid_set(profile.allergens, session), dish)
     if block is not None:
-        # Keep a declaration made in this call even though the add itself is refused.
+        # commit=declared on every rejection below: an allergen declared in this call is kept
+        # even though the add itself is refused (nothing else has been written yet).
         raise AppError(block.code, f"{dish.name} can't be added: {block.message}", status=409, commit=declared)
     if not row["r_is_open"]:
-        raise AppError("RESTAURANT_CLOSED", f"{row['r_name']} is closed right now", status=409)
+        raise AppError("RESTAURANT_CLOSED", f"{row['r_name']} is closed right now", status=409, commit=declared)
 
     has_items = conn.execute("select 1 from cart_items where cart_id = %s limit 1", (cart["id"],)).fetchone()
-    if has_items and cart["restaurant_id"] not in (None, dish.restaurant_id):
-        if not replace_cart:
-            raise AppError(
-                "CART_DIFFERENT_RESTAURANT",
-                "Your cart has items from another restaurant. Pass replace_cart=true to empty it first.",
-                status=409,
-            )
-        conn.execute("delete from cart_items where cart_id = %s", (cart["id"],))
-        current = None
-
-    new_qty = quantity + (current["quantity"] if current and mode == "add" else 0)
+    replacing = bool(has_items) and cart["restaurant_id"] not in (None, dish.restaurant_id)
+    if replacing and not replace_cart:
+        raise AppError(
+            "CART_DIFFERENT_RESTAURANT",
+            "Your cart has items from another restaurant. Pass replace_cart=true to empty it first.",
+            status=409,
+            commit=declared,
+        )
+    # Every check runs before the first cart write, so a committed rejection never keeps half an add.
+    new_qty = quantity + (current["quantity"] if current and mode == "add" and not replacing else 0)
     if new_qty > MAX_ITEM_QUANTITY:
-        raise AppError("VALIDATION_ERROR", f"At most {MAX_ITEM_QUANTITY} of one dish", status=422)
+        raise AppError("VALIDATION_ERROR", f"At most {MAX_ITEM_QUANTITY} of one dish", status=422, commit=declared)
+    if replacing:
+        conn.execute("delete from cart_items where cart_id = %s", (cart["id"],))
     conn.execute(
         """
         insert into cart_items (cart_id, dish_id, quantity) values (%s, %s, %s)

@@ -1,6 +1,7 @@
 """Search, menu and cart: guardrails applied server-side, closed restaurants, cart rules, isolation."""
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 from psycopg import Connection
 from psycopg.rows import DictRow
@@ -199,6 +200,7 @@ def test_unknown_dish_404(client: TestClient) -> None:
 # ---------- cart behaviour ----------
 
 
+@pytest.mark.slow
 def test_add_set_remove_and_totals(client: TestClient, db_conn: Connection[DictRow]) -> None:
     """add accumulates, set overwrites ("make it two"), set 0 removes; totals and ETA computed."""
     tok = new_eval_token(client, diet="nonveg", budget=300)
@@ -301,6 +303,20 @@ def test_session_allergen_rejects_at_add(client: TestClient, db_conn: Connection
     assert r.json()["error"]["code"] == "ALLERGEN_CONFLICT"
 
 
+def test_session_allergen_kept_when_add_hits_closed_restaurant(
+    client: TestClient, db_conn: Connection[DictRow]
+) -> None:
+    """An allergen declared on an add that fails for a non-guardrail reason (restaurant closed)
+    is still remembered, and the cart itself is untouched."""
+    tok = new_eval_token(client, diet="nonveg", allergens=[])
+    closed = dish_where(db_conn, "not r.is_open and not ('egg' = any(d.allergens))")
+    r = client.post("/api/cart/items", headers=bearer(tok), json={"dish_id": closed, "exclude_allergens": ["egg"]})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "RESTAURANT_CLOSED"
+    cart = client.get("/api/cart", headers=bearer(tok)).json()
+    assert cart["session_allergens"] == ["egg"] and cart["items"] == []
+
+
+@pytest.mark.slow
 def test_session_allergens_grow_and_persist_until_clear(client: TestClient, db_conn: Connection[DictRow]) -> None:
     """Session allergens only grow, block later adds that don't repeat them, show up in menu and
     search, and are reset by clearing the cart."""

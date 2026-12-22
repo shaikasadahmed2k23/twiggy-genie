@@ -10,4 +10,5 @@ argon2-cffi==25.1.0
 
 # Tests
 pytest==9.2.0
+pytest-xdist==3.9.0
 httpx==0.29.0
