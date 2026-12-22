@@ -105,6 +105,8 @@ def get_settings() -> Settings:
 SEARCH_DEFAULT_LIMIT = 10
 SEARCH_MAX_LIMIT = 50
 SEARCH_DISHES_PER_RESTAURANT = 5   # top safe matches returned inline, to save a get_menu call
+SPICY_MIN_SPICE = 3                # "spicy" / "hot" / "teekha" in a query means min_spice=3
+MILD_MAX_SPICE = 2                 # "mild" / "less spicy" / "not spicy" means max_spice=2
 MAX_ITEM_QUANTITY = 50             # matches the cart_items check constraint
 DELIVERY_FEE = 0                   # flat; 0 for now so total == subtotal and budget checks are unambiguous
 

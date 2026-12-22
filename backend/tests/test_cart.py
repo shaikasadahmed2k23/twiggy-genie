@@ -6,7 +6,7 @@ from psycopg import Connection
 from psycopg.rows import DictRow
 
 from app.services.cart import cart_hash
-from app.services.search import matches_query, query_tokens
+from app.services.search import QueryIntent, interpret_query, match_score
 from tests.conftest import bearer, dish_where, new_eval_token
 
 # ---------- search ----------
@@ -68,11 +68,70 @@ def test_search_rejects_bad_spice_range(client: TestClient) -> None:
     assert r.status_code == 422 and r.json()["error"]["code"] == "VALIDATION_ERROR"
 
 
-def test_query_helpers() -> None:
-    """Filler words are dropped; every remaining word must match somewhere."""
-    assert query_tokens("I want some Paneer Tikka near me") == ["paneer", "tikka"]
-    assert matches_query(["paneer", "north"], "Spice Route", "North Indian", "Paneer Tikka")
-    assert not matches_query(["paneer", "pizza"], "Spice Route", "North Indian", "Paneer Tikka")
+def test_interpret_query() -> None:
+    """Spice intent becomes filters; diet and filler words are dropped; explicit filters win."""
+    assert interpret_query("spicy noodles") == QueryIntent(["noodles"], 3, None)
+    assert interpret_query("something spicy") == QueryIntent([], 3, None)
+    assert interpret_query("mild paneer") == QueryIntent(["paneer"], None, 2)
+    assert interpret_query("not spicy veg biryani") == QueryIntent(["biryani"], None, 2)
+    assert interpret_query("teekha non-veg") == QueryIntent([], 3, None)
+    assert interpret_query("Jain thali, less-spicy") == QueryIntent(["thali"], None, 2)
+    assert interpret_query("spicy", min_spice=5) == QueryIntent([], 5, None)        # explicit wins
+    assert interpret_query("spicy", max_spice=1) == QueryIntent([], None, 1)        # no impossible range
+    assert interpret_query(None) == QueryIntent([], None, None)
+
+
+def test_match_score_is_any_word_at_word_start() -> None:
+    """Counts matched words; matches at the start of a word only."""
+    assert match_score(["paneer", "biryani"], "Chaat Hub", "North Indian", "Paneer Biryani") == 2
+    assert match_score(["paneer", "pizza"], "Chaat Hub", "North Indian", "Paneer Tikka") == 1
+    assert match_score(["noodle"], "Wok Box", "Chinese", "Veg Hakka Noodles") == 1   # prefix ok
+    assert match_score(["tea"], "Chaat Hub", "Grill", "Steak") == 0                 # not mid-word
+
+
+def _all_dishes(body: dict) -> list[dict]:
+    """Every dish across all restaurants in a search response."""
+    return [d for r in body["restaurants"] for d in r["dishes"]]
+
+
+def test_search_spicy_noodles(client: TestClient) -> None:
+    """'spicy noodles' = min_spice 3 + match 'noodles'."""
+    tok = new_eval_token(client, diet="nonveg", city="Bengaluru")
+    body = client.get("/api/restaurants", headers=bearer(tok), params={"query": "spicy noodles", "limit": 50}).json()
+    assert body["applied_min_spice"] == 3 and body["query_words"] == ["noodles"]
+    assert body["count"] > 0
+    for r in body["restaurants"]:
+        assert r["matched_words"] >= 1
+        for d in r["dishes"]:
+            assert d["spice_level"] >= 3
+            assert "noodles" in f"{r['name']} {r['cuisine']} {d['name']}".lower()
+
+
+def test_search_something_spicy(client: TestClient) -> None:
+    """'something spicy' has no words left: every safe dish with spice >= 3."""
+    tok = new_eval_token(client, diet="veg", city="Delhi")
+    body = client.get("/api/restaurants", headers=bearer(tok), params={"query": "something spicy"}).json()
+    assert body["query_words"] == [] and body["applied_min_spice"] == 3 and body["count"] > 0
+    assert all(d["spice_level"] >= 3 and d["veg_type"] == "veg" for d in _all_dishes(body))
+
+
+def test_search_mild_paneer(client: TestClient) -> None:
+    """'mild paneer' = max_spice 2 + match 'paneer'."""
+    tok = new_eval_token(client, diet="veg", city="Mumbai")
+    body = client.get("/api/restaurants", headers=bearer(tok), params={"query": "mild paneer", "limit": 50}).json()
+    assert body["applied_max_spice"] == 2 and body["query_words"] == ["paneer"] and body["count"] > 0
+    for d in _all_dishes(body):
+        assert d["spice_level"] <= 2 and "paneer" in d["name"].lower()
+
+
+def test_search_ranks_by_matched_words_then_rating(client: TestClient) -> None:
+    """ANY-match: 'paneer biryani' also returns paneer-only and biryani-only results, ranked below full matches."""
+    tok = new_eval_token(client, diet="veg", city="Hyderabad")
+    body = client.get("/api/restaurants", headers=bearer(tok), params={"query": "veg paneer biryani", "limit": 50}).json()
+    assert body["query_words"] == ["paneer", "biryani"]  # "veg" ignored: diet comes from the profile
+    ranks = [(r["matched_words"], r["rating"]) for r in body["restaurants"]]
+    assert ranks == sorted(ranks, key=lambda x: (-x[0], -x[1]))
+    assert ranks[0][0] == 2 and any(m == 1 for m, _ in ranks)
 
 
 # ---------- menu ----------

@@ -126,6 +126,7 @@ class SearchRestaurant(RestaurantInfo):
 
     distance_km: float
     eta_minutes: int  # fastest of the matching dishes
+    matched_words: int  # how many query words its best dish matched (results are ranked by this)
     matching_dish_count: int
     dishes: list[SearchDish]
 
@@ -136,6 +137,9 @@ class SearchResult(BaseModel):
     city: str
     applied_diet: Diet
     applied_allergens: list[str]
+    applied_min_spice: int | None
+    applied_max_spice: int | None
+    query_words: list[str]  # the words actually matched, after intent and diet words were taken out
     count: int
     restaurants: list[SearchRestaurant]
 

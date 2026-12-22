@@ -7,20 +7,30 @@ fetching its dishes in one query and filtering in memory is cheap.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
 from psycopg import Connection
 from psycopg.rows import DictRow
 
-from app.config import SEARCH_DISHES_PER_RESTAURANT
+from app.config import MILD_MAX_SPICE, SEARCH_DISHES_PER_RESTAURANT, SPICY_MIN_SPICE
 from app.errors import AppError
 from app.models import Dish, Menu, MenuDish, RestaurantInfo, SearchDish, SearchParams, SearchRestaurant, SearchResult
 from app.services.eta import eta_minutes, haversine_km
 from app.services.guardrails import dish_block
 from app.services.users import delivery_point, get_profile, normalize_allergens, normalize_city
 
-_STOPWORDS = frozenset({"a", "an", "the", "and", "or", "with", "in", "near", "me", "some", "for", "of", "to", "i", "want"})
+_STOPWORDS = frozenset({
+    "a", "an", "the", "and", "or", "with", "in", "near", "me", "some", "for", "of", "to", "i", "want",
+    "something", "anything", "dish", "dishes", "food", "order", "get", "please", "like", "would",
+})
+# Intent phrases become filters and are removed before text matching. Mild is checked first so
+# "not spicy" is read as mild, not as "spicy".
+_MILD_RE = re.compile(r"\b(?:(?:less|not|non|no|low)[\s-]+spic(?:y|e)|mild)\b")
+_SPICY_RE = re.compile(r"\b(?:spicy|hot|teekha|teekhi)\b")
+# Diet comes from the profile, so diet words in the text must not narrow or widen the match.
+_DIET_RE = re.compile(r"\b(?:non[\s-]*veg(?:etarian)?|veg(?:etarian|gie)?|jain|eggetarian)\b")
 
 _RESTAURANT_COLS = """
   r.id as r_id, r.name as r_name, r.city as r_city, r.cuisine as r_cuisine, r.rating as r_rating,
@@ -46,17 +56,42 @@ where lower(r.city) = lower(%(city)s)
 """
 
 
-def query_tokens(query: str | None) -> list[str]:
-    """Lower-cased search words, minus filler words."""
-    if not query:
-        return []
-    return [w for w in re.findall(r"[a-z0-9]+", query.lower()) if w not in _STOPWORDS]
+@dataclass(frozen=True)
+class QueryIntent:
+    """What a free-text query means: words to match plus the spice range to apply."""
+
+    words: list[str]
+    min_spice: int | None
+    max_spice: int | None
 
 
-def matches_query(tokens: list[str], restaurant_name: str, cuisine: str, dish_name: str) -> bool:
-    """True if every token appears in the restaurant name, cuisine or dish name."""
+def interpret_query(query: str | None, min_spice: int | None = None, max_spice: int | None = None) -> QueryIntent:
+    """Turn "spicy"/"mild" into spice filters, drop diet and filler words, return the words left.
+
+    Explicit min_spice / max_spice always win; an implied bound that would contradict an explicit
+    one is dropped rather than producing an empty range.
+    """
+    text = (query or "").lower()
+    implied_max = MILD_MAX_SPICE if _MILD_RE.search(text) else None
+    text = _MILD_RE.sub(" ", text)
+    implied_min = SPICY_MIN_SPICE if _SPICY_RE.search(text) else None
+    text = _SPICY_RE.sub(" ", _DIET_RE.sub(" ", text))
+    words = list(dict.fromkeys(w for w in re.findall(r"[a-z0-9]+", text) if w not in _STOPWORDS))
+
+    lo = min_spice if min_spice is not None else implied_min
+    hi = max_spice if max_spice is not None else implied_max
+    if lo is not None and hi is not None and lo > hi:
+        if min_spice is None:
+            lo = None
+        else:
+            hi = None
+    return QueryIntent(words=words, min_spice=lo, max_spice=hi)
+
+
+def match_score(words: list[str], restaurant_name: str, cuisine: str, dish_name: str) -> int:
+    """How many query words start a word in the restaurant name, cuisine or dish name (ANY-match)."""
     haystack = f"{restaurant_name} {cuisine} {dish_name}".lower()
-    return all(t in haystack for t in tokens)
+    return sum(1 for w in words if re.search(r"\b" + re.escape(w), haystack))
 
 
 def restaurant_info(row: dict[str, Any]) -> RestaurantInfo:
@@ -73,23 +108,24 @@ def search_restaurants(conn: Connection[DictRow], user_id: UUID, params: SearchP
     profile = get_profile(conn, user_id)
     city = normalize_city(params.city) if params.city else profile.city
     avoid = sorted(set(profile.allergens) | set(normalize_allergens(params.exclude_allergens)))
-    tokens = query_tokens(params.query)
+    intent = interpret_query(params.query, params.min_spice, params.max_spice)
 
     rows = conn.execute(
         _SEARCH_SQL,
         {
             "city": city, "open_only": params.open_only, "cuisine": params.cuisine,
             "min_rating": params.min_rating, "max_price": params.max_price,
-            "min_spice": params.min_spice, "max_spice": params.max_spice,
+            "min_spice": intent.min_spice, "max_spice": intent.max_spice,
         },
     ).fetchall()
 
-    by_restaurant: dict[str, tuple[RestaurantInfo, float, list[SearchDish]]] = {}
+    by_restaurant: dict[str, tuple[RestaurantInfo, float, list[tuple[int, SearchDish]]]] = {}
     for row in rows:
         dish = Dish(**{k: row[k] for k in Dish.model_fields})
         if dish_block(profile.diet, avoid, dish) is not None:
             continue
-        if tokens and not matches_query(tokens, row["r_name"], row["r_cuisine"], dish.name):
+        score = match_score(intent.words, row["r_name"], row["r_cuisine"], dish.name)
+        if intent.words and score == 0:
             continue
         if row["r_id"] not in by_restaurant:
             lat, lng = delivery_point(profile, row["r_city"])
@@ -99,26 +135,30 @@ def search_restaurants(conn: Connection[DictRow], user_id: UUID, params: SearchP
         eta = eta_minutes(km, dish.prep_minutes)
         if params.max_eta_minutes is not None and eta > params.max_eta_minutes:
             continue
-        dishes.append(SearchDish(**dish.model_dump(), eta_minutes=eta))
+        dishes.append((score, SearchDish(**dish.model_dump(), eta_minutes=eta)))
 
     results: list[SearchRestaurant] = []
     for info, km, dishes in by_restaurant.values():
         if not dishes:
             continue
-        dishes.sort(key=lambda d: (-d.rating, d.price, d.id))
+        # Best matches first, then the best-rated, then the cheapest.
+        dishes.sort(key=lambda sd: (-sd[0], -sd[1].rating, sd[1].price, sd[1].id))
         results.append(
             SearchRestaurant(
                 **info.model_dump(),
                 distance_km=round(km, 2),
-                eta_minutes=min(d.eta_minutes for d in dishes),
+                eta_minutes=min(d.eta_minutes for _, d in dishes),
+                matched_words=dishes[0][0],
                 matching_dish_count=len(dishes),
-                dishes=dishes[:SEARCH_DISHES_PER_RESTAURANT],
+                dishes=[d for _, d in dishes[:SEARCH_DISHES_PER_RESTAURANT]],
             )
         )
-    results.sort(key=lambda r: (-r.rating, r.eta_minutes, r.id))
+    results.sort(key=lambda r: (-r.matched_words, -r.rating, r.eta_minutes, r.id))
     results = results[: params.limit]
     return SearchResult(
-        city=city, applied_diet=profile.diet, applied_allergens=avoid, count=len(results), restaurants=results
+        city=city, applied_diet=profile.diet, applied_allergens=avoid,
+        applied_min_spice=intent.min_spice, applied_max_spice=intent.max_spice, query_words=intent.words,
+        count=len(results), restaurants=results,
     )
 
 
