@@ -1,0 +1,23 @@
+# Render blueprint for the backend (FastAPI + MCP at /mcp). Secrets are entered in the Render
+# dashboard (sync: false); nothing secret lives in this file.
+services:
+  - type: web
+    name: twiggy-genie-backend
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL        # Supabase session pooler URL (port 5432)
+        sync: false
+      - key: TOKEN_PEPPER        # HMAC key for token hashes, at least 16 chars
+        sync: false
+      - key: CORS_ORIGINS        # comma-separated, e.g. the Vercel frontend URL
+        sync: false
+      - key: BACKEND_URL         # this service's public URL
+        sync: false
+      - key: GEMINI_API_KEY      # Genie agent (primary LLM)
+        sync: false
+      - key: GROQ_API_KEY        # Genie agent (fallback LLM)
+        sync: false

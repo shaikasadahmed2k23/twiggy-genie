@@ -80,3 +80,30 @@ repointing of the cached settings so every connection in the test process uses t
 README testing section, `.env.example` entry.
 
 **I checked / changed:** _(fill in)_
+
+## MCP server (Day 3)
+
+**AI wrote:** the MCP server on the official SDK (`mcp` 2.4.1, `MCPServer`, stateless Streamable HTTP
+with JSON responses). It also wrote:
+- the `/mcp` and `/mcp/` routes, with no redirect;
+- the session manager started in the FastAPI lifespan;
+- the bearer-auth ASGI middleware, which accepts mcp and eval tokens and puts the user in a contextvar;
+- the 8 tools, with flat input schemas built from Pydantic models, output schemas from the domain
+  models, and LLM-facing descriptions;
+- the AppError to `isError` mapping, plus `INTERNAL_ERROR` for crashes;
+- the `tool_calls` log;
+- `track_order` without an id;
+- 20 tests through the SDK's streamable HTTP client;
+- the README sections and `render.yaml`.
+
+**SDK quirks found:**
+- `FastMCP` is now `MCPServer`.
+- `stateless_http` and `json_response` are arguments of `streamable_http_app()`, not the constructor.
+- The session manager's `run()` works once per instance, so each lifespan (and each test) builds a
+  fresh one.
+- DNS-rebinding protection is on by default and only allows localhost Host headers, so it has to be
+  turned off for a deployed host.
+- The client uses `httpx2`, not `httpx`.
+
+**I checked / changed:** _(fill in)_
+
