@@ -17,6 +17,8 @@ services:
         sync: false
       - key: BACKEND_URL         # this service's public URL
         sync: false
+      - key: MCP_ALLOWED_HOSTS   # host names /mcp accepts, e.g. this service's onrender.com host
+        sync: false
       - key: GEMINI_API_KEY      # Genie agent (primary LLM)
         sync: false
       - key: GROQ_API_KEY        # Genie agent (fallback LLM)

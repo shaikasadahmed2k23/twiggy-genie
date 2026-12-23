@@ -77,6 +77,33 @@ async def test_missing_or_bad_token_is_401(http: httpx2.AsyncClient, auth: str |
     assert r.json()["error"]["code"] == "UNAUTHORIZED"
 
 
+@pytest.mark.parametrize("host", ["testserver", "localhost:8000", "127.0.0.1"])
+async def test_allowed_host_is_served(http: httpx2.AsyncClient, host: str) -> None:
+    """Local hosts are always allowed, plus MCP_ALLOWED_HOSTS (here: testserver)."""
+    token = await eval_token(http)
+    r = await http.post("/mcp", json=INITIALIZE, headers={**MCP_HEADERS, "Authorization": f"Bearer {token}", "Host": host})
+    assert r.status_code == 200, r.text
+
+
+@pytest.mark.parametrize(
+    "header",
+    [{"Host": "evil.example"}, {"Host": "testserver.evil.example"}, {"Origin": "https://evil.example"}],
+)
+async def test_unknown_host_or_origin_is_rejected(http: httpx2.AsyncClient, header: dict[str, str]) -> None:
+    """DNS-rebinding protection: an unknown Host (421) or browser Origin (403) is refused, even with a valid token."""
+    token = await eval_token(http)
+    r = await http.post("/mcp", json=INITIALIZE, headers={**MCP_HEADERS, "Authorization": f"Bearer {token}", **header})
+    assert r.status_code == (421 if "Host" in header else 403), r.text
+
+
+async def test_allowed_origin_is_served(http: httpx2.AsyncClient) -> None:
+    """A browser Origin on an allowed host (or in CORS_ORIGINS) passes."""
+    token = await eval_token(http)
+    r = await http.post("/mcp", json=INITIALIZE,
+                        headers={**MCP_HEADERS, "Authorization": f"Bearer {token}", "Origin": "http://localhost:6274"})
+    assert r.status_code == 200, r.text
+
+
 async def test_web_token_is_not_accepted_on_mcp(http: httpx2.AsyncClient, db_conn: Connection[DictRow]) -> None:
     """/mcp takes mcp and eval tokens only; a web login token is refused."""
     token = await eval_token(http)

@@ -12,6 +12,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.types import Receive, Scope, Send
 
+from app.config import get_settings
 from app.mcp_server.auth import McpAuthMiddleware
 from app.mcp_server.tools import register_tools
 
@@ -32,6 +33,22 @@ mcp = MCPServer(
 register_tools(mcp)
 
 
+def transport_security() -> TransportSecuritySettings:
+    """DNS-rebinding protection: the Host header must be a local host or one in MCP_ALLOWED_HOSTS
+    (any port unless one is given), and a browser Origin must be one of those hosts or CORS_ORIGINS."""
+    settings = get_settings()
+    hosts: list[str] = []
+    for host in settings.mcp_allowed_host_list:
+        has_port = host.rsplit("]", 1)[-1].count(":") == 1
+        hosts += [host] if has_port else [host, f"{host}:*"]
+    origins = [f"{scheme}://{h}" for h in hosts for scheme in ("http", "https")]
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=hosts,
+        allowed_origins=list(dict.fromkeys([*origins, *settings.cors_origin_list])),
+    )
+
+
 def _new_session_manager() -> None:
     """(Re)create the SDK's session manager. Its run() works once per instance, so every app
     lifespan (and every test) gets a fresh one."""
@@ -39,9 +56,7 @@ def _new_session_manager() -> None:
         streamable_http_path="/mcp",
         stateless_http=True,
         json_response=True,
-        # The SDK turns on DNS-rebinding protection (Host must be localhost) by default, which would
-        # reject the deployed hostname. Every request here needs a bearer token instead.
-        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+        transport_security=transport_security(),
     )
 
 

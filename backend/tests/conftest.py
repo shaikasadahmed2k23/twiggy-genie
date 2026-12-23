@@ -239,6 +239,7 @@ async def http(db_conn: Connection[DictRow], monkeypatch: pytest.MonkeyPatch) ->
     from app.main import app
     from app.mcp_server.server import run_session_manager
 
+    monkeypatch.setattr(get_settings(), "mcp_allowed_hosts", "testserver")  # the ASGI test client's Host
     original_get_conn = db.get_conn
     override = savepoint_override(db_conn)
     monkeypatch.setattr(db, "get_conn", override)  # MCP auth, tools and the call log

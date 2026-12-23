@@ -17,6 +17,9 @@ TOKEN_BYTES = 32                # entropy of each opaque token (256 bits)
 TOKEN_PREFIX = "tg_"            # makes leaked tokens easy to spot in logs and secret scanners
 MIN_PASSWORD_LENGTH = 8
 
+# ---------- MCP ----------
+LOCAL_MCP_HOSTS = ("localhost", "127.0.0.1", "[::1]")  # always allowed as Host on /mcp
+
 # ---------- profile domain ----------
 # Allergen values exactly as they appear in the dataset (dishes.allergens).
 KNOWN_ALLERGENS: frozenset[str] = frozenset(
@@ -78,6 +81,9 @@ class Settings(BaseSettings):
     test_database_url: SecretStr | None = None
     token_pepper: SecretStr = Field(min_length=16)
     cors_origins: str = "http://localhost:3000"
+    # Host names /mcp answers to (DNS-rebinding protection), comma-separated, e.g. the Render host.
+    # localhost and 127.0.0.1 are always allowed.
+    mcp_allowed_hosts: str = ""
     backend_url: str = "http://localhost:8000"
     gemini_api_key: SecretStr | None = None
     groq_api_key: SecretStr | None = None
@@ -91,6 +97,12 @@ class Settings(BaseSettings):
         if v.get_secret_value() == "change-me":
             raise ValueError("TOKEN_PEPPER is still the placeholder; set a long random value")
         return v
+
+    @property
+    def mcp_allowed_host_list(self) -> list[str]:
+        """MCP_ALLOWED_HOSTS as a list, always with the local hosts first, without duplicates."""
+        hosts = [*LOCAL_MCP_HOSTS, *(h.strip().lower() for h in self.mcp_allowed_hosts.split(","))]
+        return list(dict.fromkeys(h for h in hosts if h))
 
     @property
     def cors_origin_list(self) -> list[str]:
