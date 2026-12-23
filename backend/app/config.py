@@ -20,6 +20,24 @@ MIN_PASSWORD_LENGTH = 8
 # ---------- MCP ----------
 LOCAL_MCP_HOSTS = ("localhost", "127.0.0.1", "[::1]")  # always allowed as Host on /mcp
 
+# ---------- Genie agent ----------
+DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"    # primary LLM (override with GEMINI_MODEL)
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"   # fallback LLM (override with GROQ_MODEL)
+LLM_TIMEOUT_SECONDS = 30          # per LLM call; a timeout or error on the primary switches to the fallback
+AGENT_MAX_TOOL_CALLS = 8          # per turn; then the agent must stop and reply
+AGENT_MAX_LLM_STEPS = 12          # per turn, a backstop against a model that loops without tool calls
+AGENT_MCP_TOKEN_TTL_HOURS = 1     # Genie's own server-side mcp token for the user (never sent to the browser)
+AGENT_HISTORY_TOOL_TURNS = 2      # earlier turns whose tool calls/results are replayed to the LLM in full
+AGENT_TOOL_RESULT_MAX_CHARS = 12_000  # a tool result passed to the LLM / stored is cut to this
+# USD per 1M tokens (input, output), paid tier, text. Output includes thinking tokens.
+# Gemini 3.x Flash prices double on 2027-01-01 (to 1.50 / 7.50); update this table then.
+LLM_PRICES_USD_PER_MTOK: dict[str, tuple[float, float]] = {
+    "gemini-3.8-flash": (0.75, 3.75),
+    "gemini-3.6-flash": (0.75, 3.75),
+    "openai/gpt-oss-120b": (0.15, 0.60),
+    "openai/gpt-oss-20b": (0.075, 0.30),
+}
+
 # ---------- profile domain ----------
 # Allergen values exactly as they appear in the dataset (dishes.allergens).
 KNOWN_ALLERGENS: frozenset[str] = frozenset(
@@ -87,6 +105,8 @@ class Settings(BaseSettings):
     backend_url: str = "http://localhost:8000"
     gemini_api_key: SecretStr | None = None
     groq_api_key: SecretStr | None = None
+    gemini_model: str = DEFAULT_GEMINI_MODEL
+    groq_model: str = DEFAULT_GROQ_MODEL
     db_pool_min: int = 1
     db_pool_max: int = 10
 

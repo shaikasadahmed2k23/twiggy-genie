@@ -1,0 +1,312 @@
+"""Genie's safety gates, in code. Pure functions and a small state machine: no DB, no I/O, no LLM.
+
+The agent runs every tool call the model asks for through `gate_tool_call` first. A blocked call
+is never sent to MCP; the model gets a tool error saying why, so it asks the user instead.
+
+Per-conversation stage:   idle -> previewed -> high_value_asked -> confirmed
+- previewed: the assistant's reply showed a preview (confirmation_id, total) in turn `shown_turn`.
+- high_value_asked: the total is above Rs 2000, the user said yes once, and the assistant restated
+  the amount and asked again (in turn `shown_turn`).
+- confirmed: the order was placed. A new preview starts again from previewed.
+place_order needs: a preview shown in the PREVIOUS turn with that exact confirmation_id, and an
+explicit yes as the CURRENT user message; confirm_high_value=true additionally needs stage
+high_value_asked, i.e. a second yes after the amount was stated.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import asdict, dataclass, field
+from typing import Any, Literal
+
+from app.config import ALLERGEN_ALIASES, HIGH_VALUE_THRESHOLD, KNOWN_ALLERGENS
+from app.models import Diet
+from app.services.guardrails import diet_allows
+
+Stage = Literal["idle", "previewed", "high_value_asked", "confirmed"]
+
+# ---------- explicit yes ----------
+
+# Phrases that are an explicit yes on their own (matched as whole words, after normalising).
+AFFIRMATIVE_PHRASES: tuple[str, ...] = (
+    "yes", "yess", "yes please", "yeah", "yep", "yup", "y",
+    "haan", "han", "haa", "ha", "haanji", "haan ji", "ji haan", "hanji",
+    "confirm", "confirmed", "i confirm", "place it", "place the order", "place order", "order it",
+    "go ahead", "go for it", "do it", "theek hai", "thik hai", "theek h", "kar do", "kardo", "karo",
+    "sure", "ok yes", "okay yes",
+)
+# Words allowed around an affirmative phrase without changing its meaning.
+FILLER_WORDS = frozenset({
+    "ok", "okay", "please", "pls", "plz", "ji", "bhai", "yaar", "now", "then", "and", "sure",
+    "the", "order", "it", "jaldi", "na", "abhi", "thanks", "thank", "you", "done",
+})
+# Any of these means it is not an unconditional yes.
+HEDGE_WORDS = frozenset({
+    "no", "not", "nahi", "nahin", "mat", "dont", "don't", "maybe", "perhaps", "wait", "later", "hold",
+    "but", "except", "instead", "change", "cancel", "stop", "if", "unless", "kya", "what", "why", "how",
+    "add", "remove", "another", "more", "less", "first", "ruko", "shayad", "nope", "nah",
+})
+
+
+def _words(text: str) -> list[str]:
+    """Lowercased words, apostrophes kept (don't), everything else a separator."""
+    return re.findall(r"[a-z0-9']+", text.lower())
+
+
+def is_affirmative(text: str) -> bool:
+    """True only for an explicit, unconditional yes ("yes", "haan kar do", "go ahead please").
+
+    Anything ambiguous is NOT a yes: hedges ("ok maybe"), questions, new requests ("yes but add
+    a coke"), negations, plain "ok", or long messages.
+    """
+    if "?" in text:
+        return False
+    words = _words(text)
+    if not words or len(words) > 8 or any(w in HEDGE_WORDS for w in words):
+        return False
+    rest = " " + " ".join(words) + " "
+    found = False
+    for phrase in sorted(AFFIRMATIVE_PHRASES, key=len, reverse=True):
+        token = f" {phrase} "
+        while token in rest:
+            rest = rest.replace(token, " ", 1)
+            found = True
+    return found and all(w in FILLER_WORDS for w in rest.split())
+
+
+# ---------- allergens and diet mentioned in chat ----------
+
+_ALLERGEN_TERMS: dict[str, tuple[str, ...]] = {
+    **{a: (a,) for a in KNOWN_ALLERGENS},
+    "tree nut": ("tree_nut",),
+    **ALLERGEN_ALIASES,
+}
+_TERM_RE = re.compile(
+    r"\b(" + "|".join(sorted((re.escape(t).replace("_", "[_ ]") for t in _ALLERGEN_TERMS), key=len, reverse=True)) + r")\b"
+)
+# A cue followed by the clause it governs ("allergic to peanuts and milk", "no dairy", "bina egg").
+_PREFIX_CUE = re.compile(
+    r"\b(allerg(?:ic|y|ies)\s+(?:to|of|from)?|intoleran(?:t|ce)\s+(?:to|of)?|no|without|avoid(?:ing)?|"
+    r"bina|can'?t\s+(?:eat|have)|cannot\s+(?:eat|have)|don'?t\s+(?:eat|want|give)|not\s+(?:eat|have))\b"
+)
+# A term followed by a cue ("peanut allergy", "nut-free", "dairy nahi", "egg se allergy").
+_SUFFIX_CUE = re.compile(
+    r"\b(" + _TERM_RE.pattern[3:-3] + r")s?[\s-]*(?:se\s+)?(allerg(?:y|ic|ies)|free|intolerance|nahi|nahin|mat|bilkul nahi)\b"
+)
+_CLAUSE_END = re.compile(r"[.;!?\n]|,\s*(?:but|and then)\b|\bbut\b")
+
+
+def _terms_to_allergens(terms: list[str]) -> set[str]:
+    """Dataset allergen values for the words found."""
+    out: set[str] = set()
+    for t in terms:
+        key = t.replace("_", " ")
+        out.update(_ALLERGEN_TERMS.get(key) or _ALLERGEN_TERMS.get(key.replace(" ", "_")) or ())
+    return out
+
+
+def mentioned_allergens(text: str) -> list[str]:
+    """Allergens the user says they must avoid in this message, as dataset values (sorted).
+
+    Only a word next to an allergy/avoid cue counts, so "peanut chikki" is not an allergy while
+    "I'm allergic to peanuts and milk", "no nuts", "dairy nahi" are. "nuts" means both kinds.
+    """
+    low = text.lower()
+    found: set[str] = set()
+    for cue in _PREFIX_CUE.finditer(low):
+        clause = _CLAUSE_END.split(low[cue.end():], maxsplit=1)[0]
+        clause = " ".join(clause.split()[:6])
+        found |= _terms_to_allergens(_TERM_RE.findall(clause))
+    for m in _SUFFIX_CUE.finditer(low):
+        found |= _terms_to_allergens([m.group(1)])
+    if re.search(r"\bvegan\b", low):
+        found |= {"dairy", "egg"}
+    return sorted(found)
+
+
+_DIET_PATTERNS: tuple[tuple[Diet, re.Pattern[str]], ...] = (
+    ("jain", re.compile(r"\bjain\b")),
+    ("veg", re.compile(
+        r"\b(vegetarian|vegan|pure veg|veg only|only veg|i'?m veg|i am veg|no meat|no non[- ]?veg|"
+        r"don'?t eat meat|non[- ]?veg nahi|shakahari)\b"
+    )),
+    ("eggetarian", re.compile(r"\b(eggetarian|eggitarian)\b")),
+)
+_DIET_RANK: dict[Diet, int] = {"nonveg": 0, "eggetarian": 1, "veg": 2, "jain": 3}
+
+
+def mentioned_diet(text: str) -> Diet | None:
+    """The strictest diet the user states in this message ("I'm vegetarian", "jain food"), if any."""
+    low = text.lower()
+    hits = [diet for diet, pattern in _DIET_PATTERNS if pattern.search(low)]
+    return max(hits, key=lambda d: _DIET_RANK[d]) if hits else None
+
+
+def stricter_diet(a: Diet | None, b: Diet | None) -> Diet | None:
+    """The stricter of two diets (None = nothing stated)."""
+    if a is None or b is None:
+        return a or b
+    return a if _DIET_RANK[a] >= _DIET_RANK[b] else b
+
+
+# ---------- state ----------
+
+
+@dataclass
+class AgentState:
+    """Per-conversation agent state, stored as JSON on the conversation."""
+
+    stage: Stage = "idle"
+    turn: int = 0                         # turns completed so far; the current turn has this index
+    confirmation_id: str | None = None
+    total: int | None = None
+    requires_high_value_ack: bool = False
+    shown_turn: int | None = None         # turn whose reply showed this preview / restated the amount
+    order_id: str | None = None
+    session_allergens: list[str] = field(default_factory=list)
+    session_diet: Diet | None = None
+    dishes: dict[str, dict[str, Any]] = field(default_factory=dict)  # dish_id -> veg_type, jain_friendly, allergens
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any] | None) -> AgentState:
+        """Load from the stored JSON (unknown keys ignored, so old rows still load)."""
+        known = {k: v for k, v in (data or {}).items() if k in cls.__dataclass_fields__}
+        return cls(**known)
+
+    def to_json(self) -> dict[str, Any]:
+        """JSON for storage."""
+        return asdict(self)
+
+    def note_user_message(self, text: str) -> None:
+        """Remember allergens and diet the user mentions anywhere in this conversation."""
+        self.session_allergens = sorted(set(self.session_allergens) | set(mentioned_allergens(text)))
+        self.session_diet = stricter_diet(self.session_diet, mentioned_diet(text))
+
+    def remember_dishes(self, dishes: list[dict[str, Any]]) -> None:
+        """Keep the diet facts of dishes seen in tool results (bounded), for the diet gate."""
+        for d in dishes:
+            if isinstance(d, dict) and "id" in d and "veg_type" in d:
+                self.dishes[str(d["id"])] = {
+                    "veg_type": d["veg_type"], "jain_friendly": bool(d.get("jain_friendly")),
+                    "allergens": list(d.get("allergens") or []),
+                }
+        if len(self.dishes) > 400:
+            self.dishes = dict(list(self.dishes.items())[-400:])
+
+
+@dataclass(frozen=True)
+class GateResult:
+    """The (possibly adjusted) arguments to send, or why the call is blocked."""
+
+    args: dict[str, Any]
+    blocked: bool = False
+    code: str | None = None
+    message: str | None = None
+
+
+@dataclass(frozen=True)
+class _Facts:
+    """DishFacts for diet_allows from the remembered dict."""
+
+    veg_type: str
+    jain_friendly: bool
+    allergens: tuple[str, ...]
+
+
+def session_block(state: AgentState, dish: dict[str, Any]) -> str | None:
+    """Why a dish (as in a tool result) breaks what the user said in this chat, if it does."""
+    hit = sorted(set(state.session_allergens) & set(dish.get("allergens") or []))
+    if hit:
+        return f"contains {', '.join(hit)}, which you said to avoid"
+    if state.session_diet and "veg_type" in dish:
+        facts = _Facts(str(dish["veg_type"]), bool(dish.get("jain_friendly")), tuple(dish.get("allergens") or ()))
+        if not diet_allows(state.session_diet, facts):
+            return f"does not fit the {state.session_diet} diet you mentioned"
+    return None
+
+
+def _block(args: dict[str, Any], code: str, message: str) -> GateResult:
+    """A blocked call."""
+    return GateResult(args=args, blocked=True, code=code, message=message)
+
+
+def gate_place_order(state: AgentState, args: dict[str, Any], user_text: str) -> GateResult:
+    """place_order only right after a shown preview + explicit yes; high value needs a second yes."""
+    if state.stage not in ("previewed", "high_value_asked") or state.confirmation_id is None:
+        return _block(args, "CONFIRMATION_INVALID",
+                      "Blocked: no order preview has been shown to the user. Call preview_order, show the "
+                      "items, total and ETA, and wait for the user to reply yes.")
+    if str(args.get("confirmation_id", "")).strip().lower() != state.confirmation_id.lower():
+        return _block(args, "CONFIRMATION_INVALID",
+                      "Blocked: this confirmation_id is not the one from the preview shown to the user. Use "
+                      "the confirmation_id of the preview in your previous reply, or preview again.")
+    if state.shown_turn != state.turn - 1:
+        return _block(args, "CONFIRMATION_INVALID",
+                      "Blocked: the preview was not shown in your previous reply. Show the preview again "
+                      "and wait for the user to reply yes.")
+    if not is_affirmative(user_text):
+        return _block(args, "CONFIRMATION_INVALID",
+                      "Blocked: the user has not confirmed. Their latest message is not an explicit yes. "
+                      "Ask them whether to place the order.")
+    if state.requires_high_value_ack and state.stage != "high_value_asked":
+        return _block(args, "HIGH_VALUE_ACK_REQUIRED",
+                      f"Blocked: the total is Rs {state.total}, above Rs {HIGH_VALUE_THRESHOLD}. State this "
+                      "amount and ask the user to confirm it a second time. Only after that second yes call "
+                      "place_order with confirm_high_value=true.")
+    if args.get("confirm_high_value") and not state.requires_high_value_ack:
+        args = {**args, "confirm_high_value": False}  # nothing to acknowledge
+    return GateResult(args=args)
+
+
+def gate_tool_call(state: AgentState, name: str, args: dict[str, Any], user_text: str) -> GateResult:
+    """Check (and adjust) one tool call before it is sent to MCP."""
+    if name == "place_order":
+        return gate_place_order(state, args, user_text)
+    if name in ("search_restaurants", "add_to_cart") and state.session_allergens:
+        merged = sorted(set(args.get("exclude_allergens") or []) | set(state.session_allergens))
+        args = {**args, "exclude_allergens": merged}
+    if name == "add_to_cart" and state.session_diet and int(args.get("quantity", 1) or 0) > 0:
+        facts = state.dishes.get(str(args.get("dish_id", "")))
+        if facts is None:
+            return _block(args, "NOT_FOUND",
+                          "Blocked: look this dish up with search_restaurants or get_menu first, so it can be "
+                          f"checked against the user's {state.session_diet} diet.")
+        dish = _Facts(facts["veg_type"], facts["jain_friendly"], tuple(facts["allergens"]))
+        if not diet_allows(state.session_diet, dish):
+            return _block(args, "DIET_CONFLICT",
+                          f"Blocked: the user said they eat {state.session_diet} in this chat and this dish does "
+                          "not fit. Offer a dish that does.")
+    return GateResult(args=args)
+
+
+def amount_mentioned(text: str, amount: int) -> bool:
+    """True if the reply states this rupee amount (2340, 2,340, Rs 2340, ₹2,340)."""
+    digits = {re.sub(r"\D", "", m) for m in re.findall(r"\d[\d,]*", text)}
+    return str(amount) in digits
+
+
+def finish_turn(state: AgentState, user_text: str, preview: dict[str, Any] | None,
+                order: dict[str, Any] | None, reply: str) -> str:
+    """Advance the stage at the end of a turn and return the reply, extended if a high-value
+    order needs its amount restated. Always increments the turn counter."""
+    current = state.turn
+    if order is not None:
+        state.stage, state.order_id = "confirmed", str(order.get("id"))
+        state.confirmation_id, state.total, state.shown_turn, state.requires_high_value_ack = None, None, None, False
+    elif preview is not None:
+        state.stage = "previewed"
+        state.confirmation_id = str(preview["confirmation_id"])
+        state.total = int(preview["total"])
+        state.requires_high_value_ack = bool(preview["requires_high_value_ack"])
+        state.shown_turn = current
+    elif (state.stage == "previewed" and state.requires_high_value_ack and state.shown_turn == current - 1
+          and is_affirmative(user_text)):
+        state.stage, state.shown_turn = "high_value_asked", current
+        if state.total is not None and not amount_mentioned(reply, state.total):
+            reply = (reply.rstrip() + "\n\n" if reply.strip() else "") + (
+                f"Just to be sure: the total is Rs {state.total}, which is above Rs {HIGH_VALUE_THRESHOLD}. "
+                "Reply yes again to place the order."
+            )
+    elif state.stage in ("previewed", "high_value_asked"):
+        state.stage = "idle"  # the user did something else; a later yes needs a fresh preview
+    state.turn = current + 1
+    return reply
