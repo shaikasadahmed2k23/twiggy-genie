@@ -78,6 +78,19 @@ Key choices (full DDL in `backend/db/migrations/001_init.sql`):
 | RLS on, no policies | Supabase's public anon API can read nothing; backend owns access |
 | `tool_calls` log for every call | Powers the trace UI, evals (avg tool calls, latency) and debugging |
 
+### Token kinds
+
+All tokens are opaque random strings stored only as peppered HMAC-SHA256 hashes (`api_tokens`), and
+each one belongs to exactly one user.
+
+| Kind | Issued by | Accepted on | TTL |
+|---|---|---|---|
+| `web` | `POST /api/auth/signup`, `POST /api/auth/login` | REST `/api/*`; the only kind that can manage MCP tokens (`/api/mcp/token(s)`). **Not** `/mcp` | 30 days |
+| `mcp` | `POST /api/mcp/token` (needs a `web` token); `services.mcp_tokens.issue_mcp_token` (Genie, server-side, never sent to the browser) | `/mcp`; REST `/api/*` except token management | 30 days (Genie can pass a shorter `ttl_hours`) |
+| `eval` | `POST /api/eval/token` (creates a fresh eval user; the hidden-test contract) | `/mcp`; REST `/api/*` except token management | 7 days |
+
+Revoking sets `revoked_at`. Revoked and expired tokens are rejected on every path (401).
+
 ## 4. Core rules (enforced in code)
 
 **Diet:** `jain` → `veg_type = veg AND jain_friendly`; `veg` → `veg`; `eggetarian` → `veg|egg`;

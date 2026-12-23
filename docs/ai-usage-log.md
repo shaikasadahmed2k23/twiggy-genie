@@ -107,3 +107,19 @@ with JSON responses). It also wrote:
 
 **I checked / changed:** _(fill in)_
 
+## MCP follow-ups: MCP tokens, DNS-rebinding protection, rejected-call log
+
+**AI wrote:**
+- `POST /api/mcp/token`, `GET /api/mcp/tokens` and `DELETE /api/mcp/tokens/{id}`, which need a web token.
+- `services.mcp_tokens.issue_mcp_token` for Genie.
+- The SDK's Host/Origin checks, turned back on and driven by `MCP_ALLOWED_HOSTS`.
+- SDK server middleware that logs calls the SDK rejects as `VALIDATION_ERROR`.
+- README "Connect your own AI assistant", with bash and PowerShell commands.
+- The token kinds table in ARCHITECTURE.md.
+- Tests for all of the above.
+
+The PowerShell commands were run against a local server on the test database. The two users that
+run created were deleted afterwards.
+
+**I checked / changed:** _(fill in)_
+

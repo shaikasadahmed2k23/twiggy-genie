@@ -21,14 +21,25 @@ Every request needs `Authorization: Bearer <token>`; without a valid token it re
 Each token belongs to one user, whose diet, allergens, city, budget and delivery address come from
 their profile and are enforced by the server.
 
-**1. Get a token.** `POST /api/eval/token` creates a fresh user with the given profile. The token is
-valid for 7 days.
+**1. Get a token.** To use your own account, see
+[Connect your own AI assistant](#connect-your-own-ai-assistant). For a throwaway test user,
+`POST /api/eval/token` creates a fresh user with the given profile. The token is valid for 7 days.
+
+bash:
 
 ```
-curl -X POST http://localhost:8000/api/eval/token \
+TOKEN=$(curl -s -X POST http://localhost:8000/api/eval/token \
   -H "Content-Type: application/json" \
-  -d '{"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500}'
-# {"token": "tg_..."}
+  -d '{"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500}' \
+  | sed 's/.*"token":"\([^"]*\)".*/\1/')
+```
+
+PowerShell:
+
+```powershell
+$body = @{ diet = "veg"; allergens = @("peanut"); city = "Bengaluru"; budget = 500 } | ConvertTo-Json
+$TOKEN = (Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/eval/token `
+  -ContentType "application/json" -Body $body).token
 ```
 
 `diet` is one of `veg`, `jain`, `eggetarian`, `nonveg`. Use the deployed URL instead of
@@ -44,14 +55,27 @@ curl -X POST http://localhost:8000/api/eval/token \
 
 **3. MCP Inspector.** Run the UI with `npx @modelcontextprotocol/inspector`, then choose transport
 "Streamable HTTP", enter the URL, and add the `Authorization` header with the value `Bearer tg_...`.
-Or use the CLI:
+Or use the CLI.
+
+bash:
 
 ```
 npx @modelcontextprotocol/inspector --cli http://localhost:8000/mcp --transport http \
-  --header "Authorization: Bearer tg_..." --method tools/list
+  --header "Authorization: Bearer $TOKEN" --method tools/list
 
 npx @modelcontextprotocol/inspector --cli http://localhost:8000/mcp --transport http \
-  --header "Authorization: Bearer tg_..." --method tools/call \
+  --header "Authorization: Bearer $TOKEN" --method tools/call \
+  --tool-name get_menu --tool-arg restaurant_id=R001
+```
+
+PowerShell:
+
+```powershell
+npx @modelcontextprotocol/inspector --cli http://localhost:8000/mcp --transport http `
+  --header "Authorization: Bearer $TOKEN" --method tools/list
+
+npx @modelcontextprotocol/inspector --cli http://localhost:8000/mcp --transport http `
+  --header "Authorization: Bearer $TOKEN" --method tools/call `
   --tool-name get_menu --tool-arg restaurant_id=R001
 ```
 
@@ -92,11 +116,67 @@ environment variable because of how spaces in args are handled on Windows:
 `preview_order`. Totals above ₹2,000 also need `confirm_high_value=true`. Failures come back as
 tool errors (`isError`) that carry `{"error": {"code": "...", "message": "..."}}`.
 
+**Allowed hosts.** `/mcp` checks the `Host` header to block DNS-rebinding attacks. `localhost` and
+`127.0.0.1` always work. Any other host name the server is reached by (for example the Render
+host) must be listed in `MCP_ALLOWED_HOSTS`, or requests get `421 Invalid Host header`. A browser
+`Origin` must be one of those hosts or appear in `CORS_ORIGINS`.
+
+## Connect your own AI assistant
+
+To use Twiggy from your own Claude Desktop, Cursor or other MCP client as **yourself** (your diet,
+allergens, address and orders), log in and exchange your login token for an MCP token. Only a login
+token can issue one. MCP tokens last 30 days, and the token itself is shown only once: the server
+stores only its hash, so copy it into your client's config straight away.
+
+bash:
+
+```
+WEB=$(curl -s -X POST http://localhost:8000/api/auth/login -H "Content-Type: application/json" \
+  -d '{"email": "you@example.com", "password": "your-password"}' | sed 's/.*"token":"\([^"]*\)".*/\1/')
+
+curl -s -X POST http://localhost:8000/api/mcp/token -H "Authorization: Bearer $WEB"
+# {"id": "...", "token": "tg_...", "created_at": "...", "expires_at": "..."}
+```
+
+PowerShell:
+
+```powershell
+$login = Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/auth/login -ContentType "application/json" `
+  -Body (@{ email = "you@example.com"; password = "your-password" } | ConvertTo-Json)
+$mcp = Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/mcp/token `
+  -Headers @{ Authorization = "Bearer $($login.token)" }
+$mcp.token
+```
+
+Put the `tg_...` token in the client config shown above (Cursor's `headers`, or `TWIGGY_AUTH` for
+Claude Desktop), with the URL `https://<your-backend>/mcp`.
+
+To see your MCP tokens and revoke one you no longer use (for example a lost laptop), use the
+commands below. The list never shows the tokens themselves. A revoked token gets 401 on `/mcp`
+immediately.
+
+bash:
+
+```
+curl -s http://localhost:8000/api/mcp/tokens -H "Authorization: Bearer $WEB"
+curl -s -X DELETE http://localhost:8000/api/mcp/tokens/<id> -H "Authorization: Bearer $WEB"
+```
+
+PowerShell:
+
+```powershell
+Invoke-RestMethod -Uri http://localhost:8000/api/mcp/tokens -Headers @{ Authorization = "Bearer $($login.token)" }
+Invoke-RestMethod -Method Delete -Uri http://localhost:8000/api/mcp/tokens/<id> `
+  -Headers @{ Authorization = "Bearer $($login.token)" }
+```
+
 ## Deploy (Render)
 
 `render.yaml` defines the backend web service. It runs from `backend/`, uses Python 3.12 (set in
 `backend/.python-version`), starts with `uvicorn app.main:app --host 0.0.0.0 --port $PORT`, and
-health-checks `/health`. Enter the secret env vars it lists in the Render dashboard.
+health-checks `/health`. Enter the env vars it lists in the Render dashboard. Set
+`MCP_ALLOWED_HOSTS` to the service's host name (for example `twiggy-genie-backend.onrender.com`), or
+`/mcp` will refuse requests that arrive under that name.
 
 ## Testing
 
