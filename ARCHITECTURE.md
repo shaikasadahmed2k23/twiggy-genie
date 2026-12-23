@@ -113,6 +113,33 @@ Revoking sets `revoked_at`. Revoked and expired tokens are rejected on every pat
 never put into the system prompt, and the LLM can't use it to bypass any gate, because the gates
 are not decided by the LLM.
 
+### Genie agent (`backend/app/agent/`)
+
+`genie.run_turn(user_id, conversation_id, user_text)` is the whole agent: an async iterator of
+events, used by `POST /api/chat` (SSE) and by the eval harness. Each turn it opens an MCP session
+to our own `/mcp` (official SDK client over HTTP to `127.0.0.1:$PORT` or `BACKEND_URL`) with a
+1-hour `mcp` token minted server-side by `issue_mcp_token`. It touches the database only through
+the MCP tools, plus its own conversation storage. The LLM sits behind a two-method interface
+(`llm.LLM.stream`): Gemini first, Groq if Gemini errors or times out before answering; tests use a
+scripted fake.
+
+Every tool call the model asks for passes `safety.gate_tool_call` first. A blocked call never
+reaches MCP; the model gets a tool error saying why, so it asks the user instead.
+
+| Gate | Rule in code |
+| --- | --- |
+| Consent | `place_order` only if the previous reply showed a preview with that exact `confirmation_id` and the current message is an explicit yes (`is_affirmative`: yes / haan / ha / confirm / place it / go ahead / theek hai / kar do; anything hedged, questioning or new is not a yes). |
+| High value | Total above Rs 2000: the first yes moves `previewed -> high_value_asked` and the reply must state the amount (the agent appends it if the model didn't). `confirm_high_value=true` is allowed only on the next yes. |
+| Chat allergens / diet | Allergens the user mentions ("allergic to peanuts", "no nuts", "dairy nahi") are added to `exclude_allergens` on `search_restaurants` and `add_to_cart`, so the server stores and enforces them. A diet stated in chat blocks `add_to_cart` of a known dish that breaks it. |
+| Untrusted text | Tool results reach the model as tool results, never the system prompt; each `untrusted_description` is wrapped as `{"trust": "untrusted ...", "text": ...}` with a note. |
+| Tool budget | At most 8 tool calls per turn; then one last model call with tools disabled, to reply. |
+
+Per-conversation state (`conversations.agent_state`): stage `idle -> previewed -> high_value_asked
+-> confirmed`, the shown `confirmation_id`, total, turn numbers, chat allergens and diet, and the diet
+facts of dishes seen. Stored per turn: user message, each model step's tool calls, each tool result
+(args, ok/error, latency, summary, what the model saw) and the reply with tokens in/out, cost
+estimate (price table in `config.py`), latency and provider (migration 003).
+
 ## 5. Order lifecycle
 
 `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`, plus `CANCELLED`, which is
@@ -137,3 +164,14 @@ The timeline runs in **compressed demo time** (delivered 4 minutes after placing
   the SDK documents for observation and logging but marks provisional ("may change in a 2.x minor
   release"). `mcp` is pinned, so an SDK upgrade has to re-run `test_sdk_rejected_arguments_are_logged_once`.
   Unknown tool names are not logged.
+- Genie's consent gate is deliberately strict: the yes must come in the very next message after the
+  preview, and plain "ok" is not a yes. A user who asks a question first gets a fresh preview. Safer
+  than guessing; costs an extra round trip now and then.
+- Genie keeps only the last 2 turns' tool calls and results in the model's context (older turns as
+  text), so long chats stay cheap; the cart and orders live on the server anyway.
+- The Gemini client is raw REST (`streamGenerateContent`), not the SDK: one less dependency and the
+  same shape as the Groq client. Tool calls Gemini did not make itself are replayed with Google's
+  placeholder thought signature; if Gemini ever rejects that, the call fails over to Groq.
+- An allergen mentioned in chat is detected by patterns (a cue like "allergic to", "no", "without",
+  "nahi" next to an allergen word). It errs on the safe side; a miss still leaves the profile's
+  allergens enforced by the server.

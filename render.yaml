@@ -25,3 +25,7 @@ services:
         sync: false
       - key: GROQ_API_KEY        # Genie agent (fallback LLM)
         sync: false
+      - key: GEMINI_MODEL        # primary model id
+        value: gemini-3.8-flash
+      - key: GROQ_MODEL          # fallback model id
+        value: openai/gpt-oss-120b

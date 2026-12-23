@@ -123,3 +123,29 @@ run created were deleted afterwards.
 
 **I checked / changed:** _(fill in)_
 
+
+## Day 4 part 1: Genie agent backend
+
+**AI wrote:**
+- `app/agent/`:
+  - `llm.py`: the provider interface, raw REST clients for Gemini (primary) and Groq (fallback) with
+    streaming and native function calling, schema conversion, and the cost estimate.
+  - `safety.py`: the in-code gates (explicit-yes matcher, place_order consent, second yes above
+    Rs 2000, chat allergens and diet, state machine).
+  - `genie.py`: the `run_turn` loop.
+  - `mcp_client.py`: SDK client to our own /mcp with a server-side mcp token.
+  - `store.py`: conversation storage.
+  - `prompt.py`: the system prompt, versioned.
+- `POST /api/chat` (SSE), `GET /api/conversations`, `GET /api/conversations/{id}`.
+- Migration 003 (conversation title, updated_at, agent_state; per-turn usage columns on messages).
+- `scripts/chat_cli.py`.
+- Tests:
+  - pure tests for the gates and matchers;
+  - provider tests on mocked HTTP;
+  - 8 end-to-end agent tests with a scripted, deliberately reckless fake LLM through the real MCP server;
+  - one `live` smoke test.
+
+The MCP client path was also run over real loopback HTTP against uvicorn on the test database. The
+one user that run created was deleted afterwards. No real LLM call was made: no API key was set.
+
+**I checked / changed:** _(fill in)_

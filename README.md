@@ -170,6 +170,35 @@ Invoke-RestMethod -Method Delete -Uri http://localhost:8000/api/mcp/tokens/<id> 
   -Headers @{ Authorization = "Bearer $($login.token)" }
 ```
 
+## Genie chat (agent backend)
+
+Genie is the chat agent behind the web app. It is an MCP client of this server's own `/mcp`: every
+action goes through the same 8 tools, as the signed-in user, with a short-lived server-side MCP
+token that never reaches the browser. Gemini (`GEMINI_MODEL`, default `gemini-3.8-flash`) answers
+first; on an error or timeout Groq (`GROQ_MODEL`, default `openai/gpt-oss-120b`) takes over.
+Set `GEMINI_API_KEY` and/or `GROQ_API_KEY` in `.env`.
+
+Endpoints (all need a web login token from `/api/auth/login`):
+
+- `POST /api/chat` with `{"message": "...", "conversation_id": "..."}` (leave the id out to start a
+  conversation). The response is a Server-Sent Events stream: `conversation`, `text_delta`,
+  `tool_start {name, args}`, `tool_end {name, ok, error_code, latency_ms, summary, blocked}`,
+  `cart` (after any cart change), `preview`, `order`, then `done {usage}` or `error`.
+- `GET /api/conversations` and `GET /api/conversations/{id}`: your own conversations only (404 otherwise).
+
+The agent finds the server at `http://127.0.0.1:$PORT` (Render sets `PORT`), else `BACKEND_URL`,
+whichever answers `/health` first. Locally, keep `BACKEND_URL` on the port uvicorn runs on.
+
+Chat from the terminal against a running server (from `backend/`):
+
+```
+python scripts/chat_cli.py --email you@example.com            # asks for the password
+python scripts/chat_cli.py --signup --email new@example.com   # create an account first
+```
+
+The safety gates Genie enforces in code (not only in its prompt) are described in
+`ARCHITECTURE.md`, section "Genie agent".
+
 ## Deploy (Render)
 
 `render.yaml` defines the backend web service. It runs from `backend/`, uses Python 3.12 (set in
@@ -192,6 +221,7 @@ Tests run against a **separate test database**, never the production one.
 ```
 pytest -n 4                  # full suite, 4 parallel workers
 pytest -n 4 -m "not slow"    # skip the slowest end-to-end tests while developing
+pytest -m live               # the one live LLM smoke test (skipped unless GEMINI_API_KEY is set)
 pytest tests/test_cart.py    # a single file, serially
 ```
 
@@ -199,3 +229,7 @@ Every test runs in its own transaction that is always rolled back, so even the t
 left unchanged. If a migration is not yet applied to the test database, tests apply it inside that
 transaction; this works but serialises parallel workers, so apply new migrations to the test
 database too.
+
+Agent tests use a scripted fake LLM and make no API calls. The only test that calls a real model is
+`tests/test_agent_live.py` (marked `live`), and it is skipped unless `GEMINI_API_KEY` is set; it runs
+as part of `pytest` when the key is set, so deselect it with `-m "not live"` if you don't want that.
