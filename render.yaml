@@ -4,6 +4,8 @@ services:
   - type: web
     name: twiggy-genie-backend
     runtime: python
+    region: singapore
+    plan: free
     rootDir: backend
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
