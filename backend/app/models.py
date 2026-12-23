@@ -356,3 +356,51 @@ class OrderList(BaseModel):
     """The caller's orders, newest first."""
 
     orders: list[OrderSummary]
+
+
+# ---------- Genie chat ----------
+
+
+class ChatIn(BaseModel):
+    """POST /api/chat body. Leave conversation_id out to start a new conversation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    conversation_id: str | None = Field(None, max_length=64, description="An existing conversation of yours")
+    message: str = Field(min_length=1, max_length=2000)
+
+
+class ConversationSummary(BaseModel):
+    """A row in the conversation list."""
+
+    id: UUID
+    title: str
+    created_at: datetime
+    updated_at: datetime
+    turns: int
+
+
+class ChatMessage(BaseModel):
+    """One stored message. Usage fields are set on the final assistant message of each turn."""
+
+    id: int
+    role: Literal["user", "assistant", "tool"]
+    turn: int | None
+    content: dict[str, object]
+    created_at: datetime
+    tokens_in: int | None = None
+    tokens_out: int | None = None
+    cost_usd: float | None = None
+    latency_ms: int | None = None
+    llm_provider: str | None = None
+    llm_model: str | None = None
+
+
+class ConversationDetail(BaseModel):
+    """A conversation with all its messages, oldest first."""
+
+    id: UUID
+    title: str
+    created_at: datetime
+    updated_at: datetime
+    messages: list[ChatMessage]

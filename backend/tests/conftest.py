@@ -26,6 +26,10 @@ from app.errors import AppError
 
 
 MIGRATIONS = Path(__file__).resolve().parents[1] / "db" / "migrations"
+# Transaction-level advisory lock taken before any test-time DDL. Pending migrations take exclusive
+# table locks held until rollback; without one lock order across xdist workers, two workers can
+# deadlock (one holds carts and wants conversations, the other the reverse).
+MIGRATION_LOCK_KEY = 7_405_311_002
 
 
 # A fingerprint of the public schema (columns, indexes, constraints), to tell whether a migration
@@ -113,6 +117,7 @@ def pending_migrations() -> list[str]:
     """
     pending: list[str] = []
     with psycopg.connect(_dsn(), row_factory=dict_row, prepare_threshold=None, connect_timeout=15) as conn:
+        conn.execute("select pg_advisory_xact_lock(%s)", (MIGRATION_LOCK_KEY,))
         for sql_file in sorted(MIGRATIONS.glob("*.sql"))[1:]:
             sql_text = sql_file.read_text(encoding="utf-8")
             before = conn.execute(_SCHEMA_FINGERPRINT).fetchone()
@@ -140,6 +145,8 @@ def db_conn(pending_migrations: list[str]) -> Iterator[Connection[DictRow]]:
     try:
         # Bring the schema up to date inside this (rolled-back) transaction, so tests run
         # against the latest schema even before a migration has been applied to the database.
+        if pending_migrations:  # held until this test's rollback: test-time DDL runs one test at a time
+            conn.execute("select pg_advisory_xact_lock(%s)", (MIGRATION_LOCK_KEY,))
         for sql_text in pending_migrations:
             conn.execute(sql_text)  # type: ignore[arg-type]
         # Open the outer transaction now. Without it, a request's conn.transaction() would be a
