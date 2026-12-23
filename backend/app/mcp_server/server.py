@@ -13,6 +13,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.types import Receive, Scope, Send
 
 from app.mcp_server.auth import McpAuthMiddleware
+from app.mcp_server.tools import register_tools
 
 INSTRUCTIONS = """\
 Twiggy food delivery. Every call acts as the user who owns the bearer token; their diet, allergens,
@@ -28,6 +29,7 @@ mcp = MCPServer(
     version="0.1.0",
     log_level=None,  # uvicorn / the app configure logging, not the SDK
 )
+register_tools(mcp)
 
 
 def _new_session_manager() -> None:

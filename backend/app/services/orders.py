@@ -217,6 +217,18 @@ def get_order(conn: Connection[DictRow], user_id: UUID, order_id: str | UUID) ->
     )
 
 
+def track_order(conn: Connection[DictRow], user_id: UUID, order_id: str | UUID | None = None) -> Order:
+    """One of the caller's orders by id, or their most recent order when no id is given."""
+    if order_id is None or (isinstance(order_id, str) and not order_id.strip()):
+        latest = conn.execute(
+            "select id from orders where user_id = %s order by placed_at desc limit 1", (user_id,)
+        ).fetchone()
+        if latest is None:
+            raise AppError("NOT_FOUND", "You have no orders yet", status=404)
+        order_id = latest["id"]
+    return get_order(conn, user_id, order_id)
+
+
 def cancel_order(conn: Connection[DictRow], user_id: UUID, order_id: str | UUID) -> Order:
     """Cancel one of the caller's orders; only allowed while PLACED or ACCEPTED (as of now)."""
     oid = _parse_uuid(order_id)
