@@ -14,7 +14,7 @@ from starlette.types import Receive, Scope, Send
 
 from app.config import get_settings
 from app.mcp_server.auth import McpAuthMiddleware
-from app.mcp_server.tools import register_tools
+from app.mcp_server.tools import log_rejected_calls, register_tools
 
 INSTRUCTIONS = """\
 Twiggy food delivery. Every call acts as the user who owns the bearer token; their diet, allergens,
@@ -29,6 +29,8 @@ mcp = MCPServer(
     instructions=INSTRUCTIONS,
     version="0.1.0",
     log_level=None,  # uvicorn / the app configure logging, not the SDK
+    # Provisional SDK hook (may change in a 2.x minor): logs calls rejected before our tools run.
+    middleware=[log_rejected_calls],
 )
 register_tools(mcp)
 

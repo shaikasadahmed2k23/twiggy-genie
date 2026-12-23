@@ -119,3 +119,8 @@ The timeline runs in **compressed demo time** (delivered 4 minutes after placing
 - Opaque tokens instead of JWT: revocable, one mechanism for web + MCP + eval; costs one DB lookup per request.
 - Agent as an MCP client of our own server: proves the MCP path end to end; adds one HTTP hop.
 - Raw SQL with psycopg instead of an ORM: every query is readable and explainable; more boilerplate.
+- Calls the MCP SDK rejects before our code runs (arguments that fail the input schema) are still
+  logged to `tool_calls` as `VALIDATION_ERROR`. This uses the SDK's server `middleware=` hook, which
+  the SDK documents for observation and logging but marks provisional ("may change in a 2.x minor
+  release"). `mcp` is pinned, so an SDK upgrade has to re-run `test_sdk_rejected_arguments_are_logged_once`.
+  Unknown tool names are not logged.

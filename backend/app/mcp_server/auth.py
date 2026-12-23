@@ -29,6 +29,11 @@ def current_user() -> AuthUser:
     return user
 
 
+def current_user_or_none() -> AuthUser | None:
+    """The authenticated caller, or None outside an authenticated /mcp request."""
+    return _current_user.get()
+
+
 def bearer_token(scope: Scope) -> str | None:
     """The token from `Authorization: Bearer <token>`, or None if absent or another scheme."""
     for key, value in scope.get("headers", []):

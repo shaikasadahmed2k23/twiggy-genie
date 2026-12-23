@@ -346,3 +346,26 @@ async def test_eval_token_works_with_sdk_client(http: httpx2.AsyncClient) -> Non
     async with mcp_session(http, await eval_token(http)) as s:
         result = await s.list_tools()
     assert result.tools is not None
+
+
+async def test_sdk_rejected_arguments_are_logged_once(http: httpx2.AsyncClient, db_conn: Connection[DictRow]) -> None:
+    """Arguments the SDK rejects before our code runs are still logged, as VALIDATION_ERROR; a call
+    that reaches our code is logged exactly once; an unknown tool name is not logged."""
+    token = await eval_token(http)
+    async with mcp_session(http, token) as s:
+        missing = await s.call_tool("get_menu", {})
+        wrong_type = await s.call_tool("search_restaurants", {"limit": "lots"})
+        await call(s, "view_cart")
+        unknown = await s.call_tool("delete_everything", {})
+    assert missing.is_error and wrong_type.is_error and unknown.is_error
+    rows = db_conn.execute(
+        """select tool, ok, error_code, args from tool_calls c join api_tokens t on t.user_id = c.user_id
+           where t.token_hash = %s order by c.id""",
+        (hash_token(token),),
+    ).fetchall()
+    assert [(r["tool"], r["ok"], r["error_code"]) for r in rows] == [
+        ("get_menu", False, "VALIDATION_ERROR"),
+        ("search_restaurants", False, "VALIDATION_ERROR"),
+        ("view_cart", True, None),
+    ]
+    assert rows[1]["args"] == {"limit": "lots"}
