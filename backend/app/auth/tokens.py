@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import secrets
+from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import UUID
@@ -46,8 +47,13 @@ def issue_token(conn: Connection[DictRow], user_id: UUID, kind: TokenKind, ttl_h
     return token
 
 
-def resolve_token(conn: Connection[DictRow], token: str) -> AuthUser | None:
-    """Return the user owning a live (not revoked, not expired) token, else None."""
+def resolve_token(
+    conn: Connection[DictRow], token: str, kinds: Collection[TokenKind] | None = None
+) -> AuthUser | None:
+    """Return the user owning a live (not revoked, not expired) token, else None.
+
+    kinds, if given, also requires the token to be one of those kinds (e.g. /mcp takes mcp + eval).
+    """
     if not token or len(token) > 256:
         return None
     row = conn.execute(
@@ -57,7 +63,8 @@ def resolve_token(conn: Connection[DictRow], token: str) -> AuthUser | None:
         where t.token_hash = %s
           and t.revoked_at is null
           and (t.expires_at is null or t.expires_at > now())
+          and (%s::text[] is null or t.kind::text = any(%s::text[]))
         """,
-        (hash_token(token),),
+        (hash_token(token), list(kinds) if kinds is not None else None, list(kinds) if kinds is not None else None),
     ).fetchone()
     return AuthUser(**row) if row else None

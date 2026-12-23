@@ -7,6 +7,7 @@ email-validator==2.4.0
 psycopg[binary,pool]==3.3.10
 psycopg-pool==3.3.4
 argon2-cffi==25.1.0
+mcp==2.4.1  # official MCP SDK (2.x: FastMCP is now MCPServer); brings httpx2, anyio
 
 # Tests
 pytest==9.2.0

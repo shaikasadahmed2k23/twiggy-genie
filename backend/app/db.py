@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from contextlib import contextmanager
 
 from psycopg import Connection
 from psycopg.rows import DictRow, dict_row
@@ -65,3 +66,11 @@ def ping() -> bool:
         return False
     with _pool.connection(timeout=5) as conn:
         return conn.execute("select 1 as ok").fetchone() is not None
+
+
+@contextmanager
+def transaction() -> Iterator[Connection[DictRow]]:
+    """get_conn as a context manager, same commit/rollback rules, for code outside FastAPI's
+    dependency injection (the MCP server). Looks get_conn up at call time so tests can swap it."""
+    with contextmanager(get_conn)() as conn:
+        yield conn

@@ -1,4 +1,4 @@
-"""FastAPI app: routers, CORS, error shape, DB pool lifecycle, /health. (/mcp is mounted later.)"""
+"""FastAPI app: REST routers, the MCP endpoint at /mcp, CORS, error shape, DB pool lifecycle, /health."""
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
@@ -13,14 +13,20 @@ from app import db
 from app.api import auth, cart, eval as eval_api, orders, profile, restaurants
 from app.config import get_settings
 from app.errors import install_error_handlers
+from app.mcp_server.server import mcp_endpoint, run_session_manager
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    """Open the DB pool on startup, close it on shutdown."""
+    """Open the DB pool and run the MCP session manager; close both on shutdown.
+
+    The MCP app is not mounted as a sub-application, and a sub-app's lifespan would not run
+    anyway, so the session manager is started here.
+    """
     db.open_pool()
     try:
-        yield
+        async with run_session_manager():
+            yield
     finally:
         db.close_pool()
 
@@ -40,6 +46,10 @@ app.include_router(eval_api.router)
 app.include_router(restaurants.router)
 app.include_router(cart.router)
 app.include_router(orders.router)
+
+# Both spellings are real routes: a Mount would 307-redirect /mcp -> /mcp/, which MCP clients don't follow.
+app.router.add_route("/mcp", mcp_endpoint, include_in_schema=False)
+app.router.add_route("/mcp/", mcp_endpoint, include_in_schema=False)
 
 
 @app.get("/health", tags=["meta"])
