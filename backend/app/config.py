@@ -12,6 +12,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # ---------- auth ----------
 WEB_TOKEN_TTL_HOURS = 24 * 30   # tokens from signup / login
 EVAL_TOKEN_TTL_HOURS = 24 * 7   # tokens from POST /api/eval/token
+MCP_TOKEN_TTL_HOURS = 24 * 30   # tokens from POST /api/mcp/token, for the user's own MCP client
 TOKEN_BYTES = 32                # entropy of each opaque token (256 bits)
 TOKEN_PREFIX = "tg_"            # makes leaked tokens easy to spot in logs and secret scanners
 MIN_PASSWORD_LENGTH = 8

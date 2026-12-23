@@ -5,24 +5,20 @@ uses this test's rolled-back connection, so nothing reaches any database permane
 """
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx2
 import pytest
 from mcp.client.session import ClientSession
-from mcp.client.streamable_http import streamable_http_client
 from mcp.types import CallToolResult
 from psycopg import Connection
 from psycopg.rows import DictRow
 
-from app import db
 from app.auth.tokens import hash_token, issue_token
 from app.mcp_server import tools as mcp_tools
-from app.mcp_server.server import INSTRUCTIONS, run_session_manager
+from app.mcp_server.server import INSTRUCTIONS
 from app.services import search as search_service
-from tests.conftest import dish_where, savepoint_override
+from tests.conftest import INITIALIZE, MCP_HEADERS, dish_where, eval_token, mcp_session
 from tests.test_orders import FrozenClock, frozen  # noqa: F401  (fixture)
 
 pytestmark = pytest.mark.anyio
@@ -31,60 +27,6 @@ TOOL_NAMES = {
     "search_restaurants", "get_menu", "add_to_cart", "view_cart",
     "preview_order", "place_order", "track_order", "cancel_order",
 }
-BASE = "http://testserver"
-INITIALIZE = {
-    "jsonrpc": "2.0", "id": 1, "method": "initialize",
-    "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "pytest", "version": "0"}},
-}
-MCP_HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
-
-
-@pytest.fixture
-def anyio_backend() -> str:
-    """Run async tests on asyncio."""
-    return "asyncio"
-
-
-@pytest.fixture
-async def http(db_conn: Connection[DictRow], monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[httpx2.AsyncClient]:
-    """An HTTP client into the app with a running MCP session manager; REST and MCP share db_conn."""
-    from app.main import app
-
-    original_get_conn = db.get_conn
-    override = savepoint_override(db_conn)
-    monkeypatch.setattr(db, "get_conn", override)  # MCP auth, tools and the call log
-    app.dependency_overrides[original_get_conn] = override  # REST routes
-    try:
-        async with run_session_manager():
-            transport = httpx2.ASGITransport(app=app)
-            async with httpx2.AsyncClient(transport=transport, base_url=BASE) as client:
-                yield client
-    finally:
-        app.dependency_overrides.clear()
-
-
-async def eval_token(http: httpx2.AsyncClient, **profile: object) -> str:
-    """POST /api/eval/token (the contract endpoint) and return the token."""
-    body = {"diet": "nonveg", "allergens": [], "city": "Bengaluru", "budget": 500, **profile}
-    r = await http.post("/api/eval/token", json=body)
-    assert r.status_code == 200, r.text
-    return str(r.json()["token"])
-
-
-@asynccontextmanager
-async def mcp_session(http: httpx2.AsyncClient, token: str) -> AsyncIterator[ClientSession]:
-    """An initialized SDK ClientSession on /mcp, authenticated with `token`."""
-    from app.main import app
-
-    async with httpx2.AsyncClient(
-        transport=httpx2.ASGITransport(app=app), base_url=BASE, headers={"Authorization": f"Bearer {token}"}
-    ) as client:
-        async with streamable_http_client(f"{BASE}/mcp", http_client=client, terminate_on_close=False) as (read, write):
-            async with ClientSession(read, write) as session:
-                await session.initialize()
-                yield session
-
-
 async def call(session: ClientSession, tool: str, **args: Any) -> dict[str, Any]:
     """Call a tool that must succeed; return its structured content."""
     res = await session.call_tool(tool, args)

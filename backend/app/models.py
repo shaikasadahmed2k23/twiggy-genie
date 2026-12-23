@@ -47,6 +47,28 @@ class ProfileUpdate(BaseModel):
     default_budget: int | None = Field(None, gt=0, le=100_000)
 
 
+# ---------- MCP tokens ----------
+
+
+class McpTokenInfo(BaseModel):
+    """One of the user's MCP tokens, as listed. Never carries the token itself."""
+
+    id: UUID
+    created_at: datetime
+    expires_at: datetime | None
+    revoked: bool
+    active: bool = Field(description="Not revoked and not expired")
+
+
+class McpTokenIssued(BaseModel):
+    """A new MCP token. `token` is shown once; only its hash is stored."""
+
+    id: UUID
+    token: str = Field(description="Use as `Authorization: Bearer <token>` on /mcp. Shown only once.")
+    created_at: datetime
+    expires_at: datetime | None
+
+
 # ---------- catalogue ----------
 
 VegType = Literal["veg", "egg", "nonveg"]
