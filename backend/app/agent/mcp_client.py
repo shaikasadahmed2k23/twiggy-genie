@@ -9,7 +9,7 @@ import json
 import logging
 import os
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -136,13 +136,53 @@ class McpTools:
         return ToolOutcome(True, data)
 
 
-@asynccontextmanager
-async def open_mcp(user_id: UUID) -> AsyncIterator[McpTools]:
-    """An initialized MCP session acting as `user_id`, for the duration of one turn."""
+class _AuthWatch:
+    """httpx response hook that notes a 401 from /mcp. The SDK reports any HTTP error as a generic
+    "Server returned an error response" and drops the status, so we watch for it ourselves."""
+
+    def __init__(self) -> None:
+        """Nothing refused yet."""
+        self.unauthorized = False
+
+    async def __call__(self, response: httpx2.Response) -> None:
+        """Record a 401."""
+        if response.status_code == 401:
+            self.unauthorized = True
+
+
+async def _connect(user_id: UUID, stack: AsyncExitStack, watch: _AuthWatch) -> McpTools:
+    """Open and initialize one MCP session on `stack` (closed by the caller)."""
     token = await agent_token(user_id)
     client, url = await mcp_http_client(token)
-    async with client:
-        async with streamable_http_client(url, http_client=client, terminate_on_close=False) as (read, write):
-            async with ClientSession(read, write) as session:
-                await session.initialize()
-                yield McpTools(session)
+    hooks = client.event_hooks
+    client.event_hooks = {**hooks, "response": [*hooks.get("response", []), watch]}
+    await stack.enter_async_context(client)
+    read, write = await stack.enter_async_context(
+        streamable_http_client(url, http_client=client, terminate_on_close=False)
+    )
+    session = await stack.enter_async_context(ClientSession(read, write))
+    await session.initialize()
+    return McpTools(session)
+
+
+@asynccontextmanager
+async def open_mcp(user_id: UUID) -> AsyncIterator[McpTools]:
+    """An initialized MCP session acting as `user_id`, for the duration of one turn.
+
+    If the cached token is refused (401: revoked, expired early, database restored), it is
+    forgotten, a new one is minted and the connection is retried once.
+    """
+    for attempt in (1, 2):
+        stack, watch = AsyncExitStack(), _AuthWatch()
+        try:
+            tools = await _connect(user_id, stack, watch)
+        except Exception:
+            await stack.aclose()
+            if attempt == 1 and watch.unauthorized:
+                log.warning("agent MCP token refused (401); minting a new one and retrying once")
+                forget_token(user_id)
+                continue
+            raise
+        break
+    async with stack:
+        yield tools

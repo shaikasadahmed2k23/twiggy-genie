@@ -358,3 +358,16 @@ async def test_all_llms_down_gives_llm_unavailable(agent_http: httpx2.AsyncClien
         "select role from messages where conversation_id = %s order by id", (conv_id(events),)
     ).fetchall()
     assert [r["role"] for r in stored] == ["user", "assistant"]
+
+
+async def test_refused_cached_mcp_token_is_replaced_and_turn_succeeds(
+    agent_http: httpx2.AsyncClient, db_conn: Connection[DictRow]
+) -> None:
+    """A cached agent token that /mcp refuses (401) is forgotten, a new one minted, and the turn works."""
+    from datetime import UTC, datetime, timedelta
+
+    user = await new_user(agent_http, db_conn)
+    mcp_client._tokens[user] = ("tg_revoked-or-bogus", datetime.now(UTC) + timedelta(hours=1))
+    events = await turn(user, None, "what's in my cart", ScriptedLLM([("view_cart", {})], "Your cart is empty."))
+    assert of(events, "tool_end")[0]["ok"] and of(events, "done")
+    assert mcp_client._tokens[user][0] != "tg_revoked-or-bogus"
