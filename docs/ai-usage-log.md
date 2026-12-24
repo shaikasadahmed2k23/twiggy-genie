@@ -149,3 +149,26 @@ The MCP client path was also run over real loopback HTTP against uvicorn on the 
 one user that run created was deleted afterwards. No real LLM call was made: no API key was set.
 
 **I checked / changed:** _(fill in)_
+
+## Day 4 fix: live test, Gemini failure, request size, 429 retry, LLM_UNAVAILABLE
+
+**AI wrote / changed:**
+- LLM failures are logged with provider, HTTP status and the provider's error body (never the key or headers).
+- The Gemini root cause, found by calling it directly:
+  - `gemini-3.8-flash` (and the other 3.x Flash models) answered 503 "high demand", or took 13-120 s on our key.
+  - The default is now `gemini-2.5-flash` with thinking off, which answers in about 1 s.
+- Smaller requests:
+  - compact tool results for the model;
+  - Genie's own short tool descriptions;
+  - compact schemas;
+  - a tighter system prompt.
+  - First-call input tokens went from 2361 to 1622, and a whole first turn stays under 3000 per call.
+- Behaviour changes:
+  - a 429 asking to wait at most 10 s is retried once;
+  - `LLM_UNAVAILABLE` when every provider fails;
+  - LLM errors wrapped in the MCP client's exception group are now recognised.
+- The live test now uses Hyderabad: the dataset has no biryani in Bengaluru.
+- The test harness's migration check now gives up on a lock after 500 ms and retries, instead of
+  deadlocking with running tests.
+
+**I checked / changed:** _(fill in)_

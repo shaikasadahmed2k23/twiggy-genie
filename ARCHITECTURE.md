@@ -120,7 +120,8 @@ events, used by `POST /api/chat` (SSE) and by the eval harness. Each turn it ope
 to our own `/mcp` (official SDK client over HTTP to `127.0.0.1:$PORT` or `BACKEND_URL`) with a
 1-hour `mcp` token minted server-side by `issue_mcp_token`. It touches the database only through
 the MCP tools, plus its own conversation storage. The LLM sits behind a two-method interface
-(`llm.LLM.stream`): Gemini first, Groq if Gemini errors or times out before answering; tests use a
+(`llm.LLM.stream`): Gemini first, Groq if Gemini errors or times out before answering (a 429 that
+asks to wait at most 10 s is retried once first; if all fail the turn ends with `LLM_UNAVAILABLE`); tests use a
 scripted fake.
 
 Every tool call the model asks for passes `safety.gate_tool_call` first. A blocked call never
@@ -172,6 +173,14 @@ The timeline runs in **compressed demo time** (delivered 4 minutes after placing
 - The Gemini client is raw REST (`streamGenerateContent`), not the SDK: one less dependency and the
   same shape as the Groq client. Tool calls Gemini did not make itself are replayed with Google's
   placeholder thought signature; if Gemini ever rejects that, the call fails over to Groq.
+- Primary model `gemini-2.5-flash` with thinking off, not a Gemini 3.x Flash: on our key the 3.x Flash
+  models answered in 13-120 s or with 503 "high demand", 2.5 Flash in about 1 s. Switch back with
+  `GEMINI_MODEL` (Gemini 3 models get `thinkingLevel: low`).
+- The model sees compact tool results, not the full ones the browser gets: search capped at 8
+  restaurants x 3 dishes, dishes as rows (`dish_fields` once), no restaurant text in search (it is on
+  menus, wrapped as `untrusted_text`), orders without their event timeline. Genie also sends its own
+  one-line tool descriptions (same names and input schemas as MCP; the long MCP descriptions repeat the
+  system prompt's rules). A first turn (search -> add -> preview) is about 1.6k-3k input tokens per call.
 - An allergen mentioned in chat is detected by patterns (a cue like "allergic to", "no", "without",
   "nahi" next to an allergen word). It errs on the safe side; a miss still leaves the profile's
   allergens enforced by the server.

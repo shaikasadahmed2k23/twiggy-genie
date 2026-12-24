@@ -174,7 +174,7 @@ Invoke-RestMethod -Method Delete -Uri http://localhost:8000/api/mcp/tokens/<id> 
 
 Genie is the chat agent behind the web app. It is an MCP client of this server's own `/mcp`: every
 action goes through the same 8 tools, as the signed-in user, with a short-lived server-side MCP
-token that never reaches the browser. Gemini (`GEMINI_MODEL`, default `gemini-3.8-flash`) answers
+token that never reaches the browser. Gemini (`GEMINI_MODEL`, default `gemini-2.5-flash`, thinking off) answers
 first; on an error or timeout Groq (`GROQ_MODEL`, default `openai/gpt-oss-120b`) takes over.
 Set `GEMINI_API_KEY` and/or `GROQ_API_KEY` in `.env`.
 
@@ -183,7 +183,10 @@ Endpoints (all need a web login token from `/api/auth/login`):
 - `POST /api/chat` with `{"message": "...", "conversation_id": "..."}` (leave the id out to start a
   conversation). The response is a Server-Sent Events stream: `conversation`, `text_delta`,
   `tool_start {name, args}`, `tool_end {name, ok, error_code, latency_ms, summary, blocked}`,
-  `cart` (after any cart change), `preview`, `order`, then `done {usage}` or `error`.
+  `cart` (after any cart change), `preview`, `order`, then `done {usage}` or `error`. When no model
+  can answer (both failed or timed out), `error` has code `LLM_UNAVAILABLE` and a friendly message.
+  `done.usage` includes `tokens_in_per_request`; each model call is also logged (`app.agent.genie`),
+  and every LLM failure is logged with provider, HTTP status and the provider's error body.
 - `GET /api/conversations` and `GET /api/conversations/{id}`: your own conversations only (404 otherwise).
 
 The agent finds the server at `http://127.0.0.1:$PORT` (Render sets `PORT`), else `BACKEND_URL`,
