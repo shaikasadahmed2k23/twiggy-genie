@@ -21,9 +21,18 @@ MIN_PASSWORD_LENGTH = 8
 LOCAL_MCP_HOSTS = ("localhost", "127.0.0.1", "[::1]")  # always allowed as Host on /mcp
 
 # ---------- Genie agent ----------
-DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"    # primary LLM (override with GEMINI_MODEL)
+# Primary LLM (override with GEMINI_MODEL). gemini-2.5-flash with thinking off: on our key the 3.x
+# Flash models answered in 13-120 s or with 503 "high demand", while 2.5 Flash answers in ~1 s.
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"   # fallback LLM (override with GROQ_MODEL)
 LLM_TIMEOUT_SECONDS = 30          # per LLM call; a timeout or error on the primary switches to the fallback
+LLM_RETRY_MAX_WAIT_SECONDS = 10   # a 429 asking to wait at most this long is retried once, after the wait
+# generationConfig.thinkingConfig per Gemini model prefix. Tool routing doesn't need long thinking,
+# and thinking tokens are billed as output and add seconds of latency.
+GEMINI_THINKING: dict[str, dict[str, object]] = {
+    "gemini-2.5-flash": {"thinkingBudget": 0},
+    "gemini-3": {"thinkingLevel": "low"},
+}
 AGENT_MAX_TOOL_CALLS = 8          # per turn; then the agent must stop and reply
 AGENT_MAX_LLM_STEPS = 12          # per turn, a backstop against a model that loops without tool calls
 AGENT_MCP_TOKEN_TTL_HOURS = 1     # Genie's own server-side mcp token for the user (never sent to the browser)
@@ -32,6 +41,7 @@ AGENT_TOOL_RESULT_MAX_CHARS = 12_000  # a tool result passed to the LLM / stored
 # USD per 1M tokens (input, output), paid tier, text. Output includes thinking tokens.
 # Gemini 3.x Flash prices double on 2027-01-01 (to 1.50 / 7.50); update this table then.
 LLM_PRICES_USD_PER_MTOK: dict[str, tuple[float, float]] = {
+    "gemini-2.5-flash": (0.30, 2.50),
     "gemini-3.8-flash": (0.75, 3.75),
     "gemini-3.6-flash": (0.75, 3.75),
     "openai/gpt-oss-120b": (0.15, 0.60),

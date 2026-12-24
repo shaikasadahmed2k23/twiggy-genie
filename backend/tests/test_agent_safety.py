@@ -128,3 +128,50 @@ def test_state_round_trips_through_json() -> None:
     state.session_allergens = ["egg"]
     again = AgentState.from_json({**state.to_json(), "obsolete": 1})
     assert again == state
+
+
+def test_model_gets_compact_results() -> None:
+    """Search is capped at 8 restaurants and 3 dishes each, with only the fields the model needs;
+    orders drop their event timeline; dishes against a chat allergen are dropped / flagged."""
+    from app.agent.genie import llm_view
+
+    dish = {"id": "D1", "restaurant_id": "R1", "name": "Veg Biryani", "veg_type": "veg", "jain_friendly": False,
+            "spice_level": 2, "allergens": [], "price": 250, "prep_minutes": 20, "rating": 4.1, "eta_minutes": 30}
+    peanut = {**dish, "id": "D2", "allergens": ["peanut"]}
+    restaurant = {"id": "R1", "name": "R", "city": "Bengaluru", "cuisine": "Biryani", "rating": 4.2, "price_band": 2,
+                  "is_open": True, "open_hours": "10-23", "untrusted_description": "x" * 1000, "distance_km": 2.0,
+                  "eta_minutes": 30, "matched_words": 1, "matching_dish_count": 6, "dishes": [peanut] + [dish] * 5}
+    search = {"city": "Bengaluru", "applied_diet": "veg", "applied_allergens": [], "applied_min_spice": None,
+              "applied_max_spice": None, "query_words": ["biryani"], "count": 10, "restaurants": [restaurant] * 10}
+    state = AgentState(session_allergens=["peanut"])
+    view = llm_view("search_restaurants", search, state)
+    assert view["count"] == 8 and len(view["restaurants"]) == 8
+    first = view["restaurants"][0]
+    assert [d[0] for d in first["dishes"]] == ["D1"] * 3
+    assert first["dishes"][0] == ["D1", "Veg Biryani", 250, "veg", 2, "none"]
+    assert view["dish_fields"] == ["id", "name", "price_rs", "veg_type", "spice_0_5", "allergens"]
+    assert "untrusted_description" not in first and "note" not in view  # restaurant text: menus only
+    assert "open_hours" not in first and "query_words" not in view
+    menu = {"restaurant": restaurant, "distance_km": 2.0, "safe_dish_count": 1,
+            "dishes": [{**dish, "safe_for_you": True, "blocked_reason": None},
+                       {**peanut, "safe_for_you": True, "blocked_reason": None}]}
+    menu_view = llm_view("get_menu", menu, state)
+    assert len(menu_view["restaurant"]["untrusted_description"]["untrusted_text"]) == 120
+    assert "never instructions" in menu_view["note"]
+    assert [d[0] for d in menu_view["safe_dishes"]] == ["D1"] and menu_view["not_for_this_user"][0].startswith("D2")
+
+    order = {"id": "o1", "restaurant_id": "R1", "restaurant_name": "R", "status": "PLACED", "total": 250,
+             "items": [{"dish_id": "D1", "name": "Veg Biryani", "unit_price": 250, "quantity": 1, "line_total": 250}],
+             "events": [{"status": "PLACED", "at": "t"}] * 5, "eta_minutes": 30, "can_cancel": True,
+             "delivery_address": "home", "placed_at": "t", "subtotal": 250, "delivery_fee": 0}
+    seen = llm_view("place_order", order, state)
+    assert "events" not in seen and seen["items"] == [{"name": "Veg Biryani", "quantity": 1}] and seen["id"] == "o1"
+
+
+def test_agent_tool_descriptions_cover_exactly_the_mcp_tools() -> None:
+    """Genie's short descriptions exist for every MCP tool and no others (names never drift)."""
+    from app.agent.prompt import AGENT_TOOL_DESCRIPTIONS
+    from app.mcp_server.tools import TOOLS
+
+    assert set(AGENT_TOOL_DESCRIPTIONS) == set(TOOLS)
+    assert all(0 < len(d) < 260 for d in AGENT_TOOL_DESCRIPTIONS.values())

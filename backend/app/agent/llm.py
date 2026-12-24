@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
@@ -19,7 +20,13 @@ from typing import Any, Literal, Protocol
 import anyio
 import httpx2
 
-from app.config import LLM_PRICES_USD_PER_MTOK, LLM_TIMEOUT_SECONDS, get_settings
+from app.config import (
+    GEMINI_THINKING,
+    LLM_PRICES_USD_PER_MTOK,
+    LLM_RETRY_MAX_WAIT_SECONDS,
+    LLM_TIMEOUT_SECONDS,
+    get_settings,
+)
 
 log = logging.getLogger(__name__)
 
@@ -31,7 +38,60 @@ GEMINI_DUMMY_SIGNATURE = "skip_thought_signature_validator"
 
 
 class LLMError(Exception):
-    """A provider failed (HTTP error, bad response, timeout). Never carries an API key."""
+    """A provider failed (HTTP error, bad response, timeout). Carries the provider, HTTP status, the
+    provider's error body (cut short) and any "retry after" hint; never an API key or headers."""
+
+    def __init__(self, message: str, *, provider: str | None = None, status: int | None = None,
+                 body: str | None = None, retry_after: float | None = None) -> None:
+        """Store the details used for logging and the 429 retry."""
+        super().__init__(message)
+        self.provider, self.status, self.body, self.retry_after = provider, status, body, retry_after
+
+    def describe(self) -> str:
+        """One log line: provider, status, error body."""
+        return f"provider={self.provider} status={self.status} error={self.body or self.args[0]}"
+
+
+_RETRY_PATTERNS = (
+    re.compile(r"try again in\s+(?:(\d+)m)?\s*(\d+(?:\.\d+)?)s", re.I),   # Groq: "Please try again in 7.14s"
+    re.compile(r'"retryDelay"\s*:\s*"()(\d+(?:\.\d+)?)s"'),               # Gemini RetryInfo
+)
+
+
+def retry_after_seconds(headers: Any, body: str) -> float | None:
+    """The wait a 429 asks for, from the Retry-After header or the error body; None if unknown."""
+    value = headers.get("retry-after") if headers is not None else None
+    if value:
+        try:
+            return float(value)
+        except ValueError:
+            pass
+    for pattern in _RETRY_PATTERNS:
+        m = pattern.search(body)
+        if m:
+            return int(m.group(1) or 0) * 60 + float(m.group(2))
+    return None
+
+
+async def error_from_response(provider: str, response: httpx2.Response, secret: str) -> LLMError:
+    """An LLMError for a non-200 response: the status and error body, with the key scrubbed."""
+    raw = (await response.aread()).decode("utf-8", "replace")
+    try:
+        parsed = json.loads(raw)
+        err = parsed.get("error") if isinstance(parsed, dict) else None
+        if isinstance(err, dict):
+            summary = " ".join(str(err.get(k)) for k in ("status", "code", "type", "message") if err.get(k))
+        else:
+            summary = str(err or raw)
+    except json.JSONDecodeError:
+        summary = raw
+    summary = " ".join(summary.split())
+    if secret:  # providers don't echo keys, but never let one reach a log
+        summary = summary.replace(secret, "***")
+    summary = summary[:500]
+    return LLMError(f"{provider} HTTP {response.status_code}: {summary}", provider=provider,
+                    status=response.status_code, body=summary,
+                    retry_after=retry_after_seconds(response.headers, raw) if response.status_code == 429 else None)
 
 
 @dataclass
@@ -144,12 +204,43 @@ def _inline_refs(schema: Any, defs: dict[str, Any]) -> Any:
     return {k: _inline_refs(v, defs) for k, v in schema.items() if k not in ("$defs", "title")}
 
 
+_DROP_KEYS = ("default", "minLength", "maxLength", "additionalProperties", "examples")
+
+
+def _compact(schema: Any) -> Any:
+    """Drop keywords that cost tokens but don't help the model pick arguments; anyOf[X, null] -> X
+    (every nullable field is optional anyway)."""
+    if isinstance(schema, list):
+        return [_compact(s) for s in schema]
+    if not isinstance(schema, dict):
+        return schema
+    if "anyOf" in schema:
+        options = [s for s in schema["anyOf"] if not (isinstance(s, dict) and s.get("type") == "null")]
+        if len(options) == 1:
+            rest = {k: v for k, v in schema.items() if k != "anyOf"}
+            return _compact({**options[0], **rest})
+    out = {}
+    for k, v in schema.items():
+        if k in _DROP_KEYS:
+            continue
+        out[k] = {n: _compact(p) for n, p in v.items()} if k == "properties" else _compact(v)
+    return out
+
+
 def json_schema_for_tools(schema: dict[str, Any]) -> dict[str, Any]:
-    """A self-contained JSON Schema (no $defs/$ref, no titles), always an object schema."""
-    out = _inline_refs(schema, schema.get("$defs", {}))
+    """A compact, self-contained JSON Schema (no $defs/$ref, titles or defaults), always an object."""
+    out = _compact(_inline_refs(schema, schema.get("$defs", {})))
     out.setdefault("type", "object")
     out.setdefault("properties", {})
     return out
+
+
+def gemini_thinking(model: str) -> dict[str, Any] | None:
+    """generationConfig.thinkingConfig for a model family (config GEMINI_THINKING), if any."""
+    for prefix, config in GEMINI_THINKING.items():
+        if model.startswith(prefix):
+            return dict(config)
+    return None
 
 
 _GEMINI_KEYS = ("type", "description", "enum", "minimum", "maximum", "minItems", "maxItems", "required")
@@ -178,8 +269,6 @@ def gemini_schema(schema: dict[str, Any]) -> dict[str, Any]:
         out["minimum"] = schema["exclusiveMinimum"] + (1 if is_int else 0)
     if "exclusiveMaximum" in schema:
         out["maximum"] = schema["exclusiveMaximum"] - (1 if is_int else 0)
-    if "default" in schema and schema["default"] not in (None, [], {}):
-        out["description"] = f"{out.get('description', '')} Default: {json.dumps(schema['default'])}.".strip()
     if "properties" in schema:
         out["properties"] = {k: gemini_schema(v) for k, v in schema["properties"].items()}
     if "items" in schema and isinstance(schema["items"], dict):
@@ -257,12 +346,16 @@ class GeminiLLM:
             if params.get("properties"):  # Gemini rejects an OBJECT schema with no properties
                 decl["parameters"] = params
             declarations.append(decl)
-        return {
+        body: dict[str, Any] = {
             "systemInstruction": {"parts": [{"text": request.system}]},
             "contents": contents,
             "tools": [{"functionDeclarations": declarations}],
             "toolConfig": {"functionCallingConfig": {"mode": "AUTO" if request.allow_tools else "NONE"}},
         }
+        thinking = gemini_thinking(self.model)
+        if thinking:
+            body["generationConfig"] = {"thinkingConfig": thinking}
+        return body
 
     async def stream(self, request: LLMRequest) -> AsyncIterator[Chunk]:
         """Stream one call. Raises LLMError on HTTP errors or a response with no usable content."""
@@ -273,8 +366,7 @@ class GeminiLLM:
                 "POST", url, json=self.body(request), headers={"x-goog-api-key": self._key}
             ) as response:
                 if response.status_code != 200:
-                    detail = (await response.aread())[:300].decode("utf-8", "replace")
-                    raise LLMError(f"gemini HTTP {response.status_code}: {detail}")
+                    raise await error_from_response(self.provider, response, self._key)
                 async for data in _sse_data(response):
                     chunk = json.loads(data)
                     meta = chunk.get("usageMetadata") or {}
@@ -303,7 +395,8 @@ class GeminiLLM:
                             if "thoughtSignature" in part and "functionCall" not in part:
                                 text_sig = part["thoughtSignature"]
         if not text and not calls:
-            raise LLMError(f"gemini returned no content (finishReason={finish})")
+            raise LLMError(f"gemini returned no content (finishReason={finish})", provider=self.provider,
+                           body=f"no content, finishReason={finish}")
         yield Done(text, calls, usage, self.provider, self.model, text_sig)
 
 
@@ -364,8 +457,7 @@ class GroqLLM:
                 headers={"Authorization": f"Bearer {self._key}"},
             ) as response:
                 if response.status_code != 200:
-                    detail = (await response.aread())[:300].decode("utf-8", "replace")
-                    raise LLMError(f"groq HTTP {response.status_code}: {detail}")
+                    raise await error_from_response(self.provider, response, self._key)
                 async for data in _sse_data(response):
                     if data.strip() == "[DONE]":
                         break
@@ -395,7 +487,7 @@ class GroqLLM:
             calls.append(ToolCall(slot["id"] or f"call_{i + 1}", slot["name"], args if isinstance(args, dict) else {},
                                   parse_error=error))
         if not text and not calls:
-            raise LLMError("groq returned no content")
+            raise LLMError("groq returned no content", provider=self.provider, body="no content")
         yield Done(text, calls, usage, self.provider, self.model)
 
 
@@ -404,17 +496,34 @@ class GroqLLM:
 
 class FallbackLLM:
     """Primary first; on an error or timeout BEFORE the primary streamed anything, the next one.
-    After a switch the fallback stays in use (sticky), so one turn does not flip back and forth."""
+    A 429 that asks to wait at most LLM_RETRY_MAX_WAIT_SECONDS is retried once on the same provider
+    after that wait. After a switch the fallback stays in use (sticky), so one turn does not flip
+    back and forth. Every failure is logged with provider, status and error body."""
 
-    def __init__(self, providers: list[Any], first_chunk_timeout: float = LLM_TIMEOUT_SECONDS) -> None:
+    def __init__(self, providers: list[Any], first_chunk_timeout: float = LLM_TIMEOUT_SECONDS,
+                 max_retry_wait: float = LLM_RETRY_MAX_WAIT_SECONDS) -> None:
         """providers: GeminiLLM / GroqLLM (or anything with stream(), provider and model), in order."""
         if not providers:
-            raise LLMError("no LLM configured: set GEMINI_API_KEY and/or GROQ_API_KEY")
+            raise LLMError("no LLM configured: set GEMINI_API_KEY and/or GROQ_API_KEY", body="no provider configured")
         self._providers = providers
         self._timeout = first_chunk_timeout
+        self._max_retry_wait = max_retry_wait
+
+    @staticmethod
+    def _as_llm_error(provider: Any, exc: Exception) -> LLMError:
+        """Any provider failure as an LLMError with details for the log."""
+        if isinstance(exc, LLMError):
+            exc.provider = exc.provider or provider.provider
+            return exc
+        if isinstance(exc, TimeoutError):
+            return LLMError(f"{provider.provider} timed out", provider=provider.provider,
+                            body=f"no response within {LLM_TIMEOUT_SECONDS}s")
+        return LLMError(f"{provider.provider} failed: {type(exc).__name__}", provider=provider.provider,
+                        body=f"{type(exc).__name__}: {exc}"[:500])
 
     async def stream(self, request: LLMRequest) -> AsyncIterator[Chunk]:
         """Stream from the first provider that starts answering."""
+        retried: set[int] = set()
         while True:
             provider = self._providers[0]
             iterator = provider.stream(request).__aiter__()
@@ -423,9 +532,17 @@ class FallbackLLM:
                     first = await iterator.__anext__()
             except (LLMError, httpx2.HTTPError, TimeoutError, json.JSONDecodeError) as exc:
                 await iterator.aclose()
+                error = self._as_llm_error(provider, exc)
+                log.warning("LLM call failed: model=%s %s", getattr(provider, "model", "?"), error.describe())
+                wait = error.retry_after
+                if error.status == 429 and wait is not None and wait <= self._max_retry_wait and id(provider) not in retried:
+                    retried.add(id(provider))
+                    log.warning("LLM %s rate-limited; retrying once in %.1fs", provider.provider, wait)
+                    await anyio.sleep(wait)
+                    continue
                 if len(self._providers) == 1:
-                    raise LLMError(f"{provider.provider} failed: {exc}") from exc
-                log.warning("LLM %s failed (%s); falling back", provider.provider, type(exc).__name__)
+                    raise error from exc
+                log.warning("LLM %s unavailable; falling back to %s", provider.provider, self._providers[1].provider)
                 self._providers = self._providers[1:]
                 continue
             yield first

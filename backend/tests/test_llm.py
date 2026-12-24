@@ -23,6 +23,7 @@ from app.agent.llm import (
     estimate_cost_usd,
     gemini_schema,
     json_schema_for_tools,
+    retry_after_seconds,
 )
 from app.mcp_server.schemas import NoInput, SearchParams
 
@@ -58,8 +59,23 @@ def test_gemini_schema_is_the_openapi_subset() -> None:
     text = json.dumps(schema)
     assert "anyOf" not in text and "title" not in text and "$" not in text and "additionalProperties" not in text
     assert schema["properties"]["max_price"] == {"type": "integer", "description": schema["properties"]["max_price"]["description"],
-                                                 "minimum": 1, "nullable": True}
-    assert "Default: 10" in schema["properties"]["limit"]["description"]
+                                                 "minimum": 1}
+    assert '"default"' not in text and '"maxLength"' not in text  # token savers
+
+
+def test_tool_schema_for_groq_is_compact_json_schema() -> None:
+    """Groq gets plain JSON Schema without nullable unions, defaults, length limits or titles."""
+    text = json.dumps(json_schema_for_tools(SearchParams.model_json_schema()))
+    assert all(k not in text for k in ('"anyOf"', '"default"', '"maxLength"', '"title"', '"$defs"'))
+    assert '"exclude_allergens"' in text and '"description"' in text
+
+
+def test_gemini_thinking_config_per_model() -> None:
+    """2.5 Flash runs with thinking off; Gemini 3 models with a low thinking level."""
+    assert GeminiLLM("k", "gemini-2.5-flash").body(LLMRequest("S", [], TOOLS))["generationConfig"] == {
+        "thinkingConfig": {"thinkingBudget": 0}}
+    assert GeminiLLM("k", "gemini-3.8-flash").body(LLMRequest("S", [], TOOLS))["generationConfig"] == {
+        "thinkingConfig": {"thinkingLevel": "low"}}
 
 
 async def test_gemini_request_and_streamed_tool_call() -> None:
@@ -165,3 +181,44 @@ def test_cost_estimate_uses_the_price_table() -> None:
     """Cost = tokens x per-model price; unknown models have no estimate."""
     assert estimate_cost_usd("gemini-3.8-flash", Usage(1_000_000, 100_000)) == pytest.approx(0.75 + 0.375)
     assert estimate_cost_usd("unknown-model", Usage(10, 10)) is None
+
+
+async def test_429_with_short_wait_is_retried_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 429 saying "try again in 0.01s" is retried once on the same provider, after the wait."""
+    calls = {"n": 0}
+
+    def groq(_: httpx2.Request) -> httpx2.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx2.Response(429, json={"error": {"message": "Rate limit reached. Please try again in 0.01s.",
+                                                        "type": "tokens", "code": "rate_limit_exceeded"}})
+        return httpx2.Response(200, content=sse_body([{"choices": [{"delta": {"content": "Hi"}}]}, "[DONE]"]))
+
+    llm = FallbackLLM([GroqLLM("g", "openai/gpt-oss-120b", client_for(groq, []))])
+    done = (await collect(llm, LLMRequest("S", [Msg("user", text="hi")], TOOLS)))[-1]
+    assert done.text == "Hi" and calls["n"] == 2
+
+
+async def test_429_with_long_wait_fails_cleanly_and_logs_details(caplog: pytest.LogCaptureFixture) -> None:
+    """A 429 asking for more than 10 s is not retried; the failure is logged with provider, status
+    and the error body, never the key."""
+    def gemini(_: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(429, json={"error": {"code": 429, "status": "RESOURCE_EXHAUSTED",
+                                                    "message": "Quota exceeded. Please try again in 42s."}})
+
+    llm = FallbackLLM([GeminiLLM("secret-key-123", "gemini-2.5-flash", client_for(gemini, []))])
+    with caplog.at_level("WARNING", logger="app.agent.llm"), pytest.raises(LLMError) as info:
+        await collect(llm, LLMRequest("S", [Msg("user", text="hi")], TOOLS))
+    assert info.value.status == 429 and info.value.provider == "gemini" and info.value.retry_after == 42
+    logged = caplog.text
+    assert "provider=gemini" in logged and "status=429" in logged and "RESOURCE_EXHAUSTED" in logged
+    assert "secret-key-123" not in logged and "x-goog-api-key" not in logged
+
+
+def test_retry_after_parsing() -> None:
+    """Retry hints from the header, Groq's message and Gemini's RetryInfo."""
+    assert retry_after_seconds({"retry-after": "3"}, "") == 3
+    assert retry_after_seconds({}, "Please try again in 7.14s.") == pytest.approx(7.14)
+    assert retry_after_seconds({}, "try again in 1m2.5s") == pytest.approx(62.5)
+    assert retry_after_seconds({}, '"retryDelay": "6s"') == 6
+    assert retry_after_seconds({}, "no hint") is None

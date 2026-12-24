@@ -1,6 +1,7 @@
 """FastAPI app: REST routers, the MCP endpoint at /mcp, CORS, error shape, DB pool lifecycle, /health."""
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -30,6 +31,14 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     finally:
         db.close_pool()
 
+
+# Our own loggers (app.*) at INFO, e.g. Genie's per-request token counts and LLM failures.
+_app_log = logging.getLogger("app")
+if not _app_log.handlers:
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    _app_log.addHandler(_handler)
+    _app_log.setLevel(logging.INFO)
 
 app = FastAPI(title="Twiggy Genie API", version="0.1.0", lifespan=lifespan)
 app.add_middleware(

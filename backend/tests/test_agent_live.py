@@ -22,10 +22,25 @@ pytestmark = [
 
 
 async def test_live_veg_biryani_ends_at_preview(agent_http: httpx2.AsyncClient, db_conn: Connection[DictRow]) -> None:  # noqa: F811
-    """A clear request ends at a preview (items, total, ETA) and never at an order."""
-    user = await new_user(agent_http, db_conn, diet="veg", budget=300)
-    events = [e async for e in run_turn(user, None, "veg biryani under 300 in Bengaluru", llm=default_llm())]
+    """A clear request ends at a preview (items, total, ETA) and never at an order; Gemini answers.
+
+    Hyderabad, not Bengaluru: the dataset has no biryani at all in Bengaluru (its 350 biryani dishes
+    are in Hyderabad, Chennai and Mumbai), so there the right answer is "none here", not a preview.
+    """
+    user = await new_user(agent_http, db_conn, diet="veg", budget=300, city="Hyderabad")
+    events = [e async for e in run_turn(user, None, "veg biryani under 300 in Hyderabad", llm=default_llm())]
+    for e in events:  # shown by pytest -rP (or on failure): what the model did
+        if e.type in ("tool_start", "tool_end", "preview", "error"):
+            print(e.type, {k: v for k, v in e.data.items() if k in ("name", "args", "ok", "error_code", "summary",
+                                                                      "total", "eta_minutes", "code", "message")})
+    done = (of(events, "done") or [{"reply": "", "usage": {}}])[0]
+    usage = done["usage"]
+    print("live usage:", {k: usage.get(k) for k in ("llm_provider", "llm_model", "tokens_in", "tokens_out",
+                                                     "tokens_in_per_request", "cost_usd", "latency_ms", "tool_calls")})
+    print("reply:", done["reply"][:500])
     assert not of(events, "error"), of(events, "error")
-    assert of(events, "preview"), [e.data for e in events if e.type == "tool_end"]
+    assert of(events, "preview"), "the turn did not end at a preview"
     assert not of(events, "order") and order_count(db_conn, user) == 0
-    assert of(events, "done")[0]["reply"].strip()
+    assert done["reply"].strip()
+    assert usage["llm_provider"] == "gemini", "Gemini must answer, not the fallback (see the LLM failure log)"
+    assert max(usage["tokens_in_per_request"]) < 4000

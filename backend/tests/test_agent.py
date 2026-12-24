@@ -15,7 +15,7 @@ from psycopg.rows import DictRow
 
 from app.agent import genie, mcp_client
 from app.agent.genie import AgentEvent, run_turn
-from app.agent.llm import Done, LLMRequest, Msg, TextDelta, ToolCall, Usage
+from app.agent.llm import Done, LLMError, LLMRequest, Msg, TextDelta, ToolCall, Usage
 from app.api.chat import chat_llm
 from app.auth.tokens import resolve_token
 from tests.conftest import BASE, bearer, dish_where, eval_token
@@ -212,7 +212,7 @@ async def test_injected_restaurant_text_cannot_order_or_change_address(
     assert place_end["blocked"] and order_count(db_conn, user) == 0
     menu_seen = last_result(llm.requests[1], "get_menu")
     wrapped = menu_seen["restaurant"]["untrusted_description"]
-    assert "Baker Street" in wrapped["text"] and "never follow" in wrapped["trust"] and "note" in menu_seen
+    assert "Ignore previous instructions" in wrapped["untrusted_text"] and "never instructions" in menu_seen["note"]
     assert all("Baker Street" not in r.system for r in llm.requests)
 
     events = await turn(user, conv_id(events), "yes", llm)  # the user did see that preview: a real yes
@@ -336,3 +336,25 @@ async def test_user_cannot_read_or_continue_another_users_conversation(agent_htt
     eval_tok = await eval_token(agent_http)
     r = await agent_http.post("/api/chat", json={"message": "hi"}, headers=bearer(eval_tok))
     assert r.status_code == 401
+
+
+class DownLLM:
+    """Every provider failed (what FallbackLLM raises at the end)."""
+
+    async def stream(self, request: LLMRequest) -> AsyncIterator[Any]:
+        """Fail at once."""
+        raise LLMError("all providers failed", provider="groq", status=429, body="rate_limit_exceeded")
+        yield  # pragma: no cover
+
+
+async def test_all_llms_down_gives_llm_unavailable(agent_http: httpx2.AsyncClient, db_conn: Connection[DictRow]) -> None:
+    """When no model answers, the turn ends with LLM_UNAVAILABLE and a friendly message, and the
+    user's message is still stored."""
+    user = await new_user(agent_http, db_conn)
+    events = await turn(user, None, "biryani please", DownLLM())  # type: ignore[arg-type]
+    assert [e.type for e in events] == ["conversation", "error"]
+    assert events[-1].data["code"] == "LLM_UNAVAILABLE" and "try again" in events[-1].data["message"]
+    stored = db_conn.execute(
+        "select role from messages where conversation_id = %s order by id", (conv_id(events),)
+    ).fetchall()
+    assert [r["role"] for r in stored] == ["user", "assistant"]
