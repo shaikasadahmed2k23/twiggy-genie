@@ -172,3 +172,34 @@ one user that run created was deleted afterwards. No real LLM call was made: no 
   deadlocking with running tests.
 
 **I checked / changed:** _(fill in)_
+
+## Day 4 part 2: Genie web app and backend follow-ups
+
+**AI wrote / changed:**
+
+Backend:
+- When Genie's cached MCP token is refused (401), it is forgotten, a new one is minted, and the call is retried once. An httpx response hook notices the 401, because the MCP SDK drops the status code.
+- A chat turn now runs in its own task, so a browser disconnect no longer stops it. The reply and tool rows are still stored.
+- New `GET /api/orders/{id}/stream` (SSE) for live tracking: own orders only, pings, ends at DELIVERED/CANCELLED.
+- Stream endpoints resolve the token in a short transaction, so they don't hold a DB connection open.
+- New `GET /api/suggestions`: four city-aware starter prompts built from open, diet- and allergen-safe dishes. One of them is Hinglish.
+- New `scripts/create_demo_user.py`: a Hyderabad demo login (veg, peanut allergy, ₹500).
+- Safety fix: the ticket's button text "Yes, confirm ₹X" used to be rejected as a yes. A stated amount now counts only when it equals the previewed total.
+
+Frontend (`frontend/`, Next.js 16):
+- Auth and proxying:
+  - Cookie auth via `/session/*` route handlers; the cookie is httpOnly.
+  - An `/api/*` route-handler proxy streams SSE unbuffered.
+  - `/mcp` is rewritten to the backend.
+  - `proxy.ts` guards the signed-in pages.
+- Pages: landing, auth, onboarding, chat, orders and settings.
+- Chat UI:
+  - receipts appear as soon as a tool starts;
+  - blocked calls get an amber "Safety check" tag;
+  - order ticket with the two-step high-value confirm;
+  - live cart, then a tracker after an order;
+  - LLM_UNAVAILABLE shows "Try again";
+  - a mobile drawer and bottom sheet.
+- Playwright smoke tests with a mocked API.
+
+**I checked / changed:** _(fill in)_

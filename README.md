@@ -1,7 +1,17 @@
 # Twiggy Genie
 
-Food-delivery backend and MCP server for India AI Open, Round 2. See `ARCHITECTURE.md` for the design
-and `CLAUDE.md` for the contract and rules.
+Food-delivery backend, MCP server, Genie chat agent and web app for India AI Open, Round 2. See
+`ARCHITECTURE.md` for the design and `CLAUDE.md` for the contract and rules.
+
+## Test logins
+
+| Who | Email | Password | Profile |
+|---|---|---|---|
+| Demo diner | `demo@twiggygenie.example.com` | `genie-demo-2026` | Hyderabad, veg, peanut allergy, ₹500 budget |
+
+This is a demo-only account with no real data; the password is public on purpose. Create it (or reset
+its password and profile) on a database with `python scripts/create_demo_user.py` from `backend/`; it
+uses `DATABASE_URL`. Hyderabad is deliberate: biryani is on the menu only in Hyderabad, Chennai and Mumbai.
 
 ## Run locally
 
@@ -188,6 +198,12 @@ Endpoints (all need a web login token from `/api/auth/login`):
   `done.usage` includes `tokens_in_per_request`; each model call is also logged (`app.agent.genie`),
   and every LLM failure is logged with provider, HTTP status and the provider's error body.
 - `GET /api/conversations` and `GET /api/conversations/{id}`: your own conversations only (404 otherwise).
+- `GET /api/suggestions`: four starter prompts built from dishes that are open, in the user's city and
+  safe for their diet and allergens (one is Hinglish, e.g. "kuch spicy veg, 300 ke andar").
+
+If the browser disconnects mid-turn, the turn still finishes on the server and the reply and tool rows
+are stored, so reopening the conversation shows them. If Genie's cached MCP token is refused (401),
+it mints a new one and retries once.
 
 The agent finds the server at `http://127.0.0.1:$PORT` (Render sets `PORT`), else `BACKEND_URL`,
 whichever answers `/health` first. Locally, keep `BACKEND_URL` on the port uvicorn runs on.
@@ -202,6 +218,13 @@ python scripts/chat_cli.py --signup --email new@example.com   # create an accoun
 The safety gates Genie enforces in code (not only in its prompt) are described in
 `ARCHITECTURE.md`, section "Genie agent".
 
+## Live order tracking
+
+`GET /api/orders/{id}/stream` (any token kind, your own orders only, 404 otherwise) is a Server-Sent
+Events stream. It sends an `order` event with the full order now and on every status change, a
+`: ping` comment every 15 s, and ends at `DELIVERED` or `CANCELLED` (or after 10 minutes; reconnect).
+`GET /api/orders` lists your orders, newest first.
+
 ## Deploy (Render)
 
 `render.yaml` defines the backend web service. It runs from `backend/`, uses Python 3.12 (set in
@@ -209,6 +232,45 @@ The safety gates Genie enforces in code (not only in its prompt) are described i
 health-checks `/health`. Enter the env vars it lists in the Render dashboard. Set
 `MCP_ALLOWED_HOSTS` to the service's host name (for example `twiggy-genie-backend.onrender.com`), or
 `/mcp` will refuse requests that arrive under that name.
+
+## Web app (frontend/)
+
+Next.js 16 (App Router, TypeScript, Tailwind 4). Pages: `/` (landing), `/login`, `/signup`,
+`/onboarding`, `/chat`, `/orders`, `/orders/{id}` and `/settings`.
+
+- The login token lives in an httpOnly cookie, set by the route handlers under `/session/*`; page
+  JavaScript never sees it. `proxy.ts` sends signed-out visitors to `/login`.
+- `app/api/[...path]/route.ts` forwards every `/api/*` call to `BACKEND_URL`, adds the cookie as
+  `Authorization: Bearer ...` and streams the response body through unbuffered. This means the
+  browser only ever talks to the Vercel domain, Genie's SSE and order tracking included.
+- `/mcp` is rewritten to `BACKEND_URL/mcp`, so external MCP clients can use the web domain too.
+
+Run locally (backend on port 8000):
+
+```
+cd frontend
+npm install
+cp .env.example .env.local      # BACKEND_URL=http://localhost:8000
+npm run dev                     # http://localhost:3000
+npm run typecheck && npm run lint
+npx playwright install chromium && npm run build && npm run test:e2e
+```
+
+The Playwright smoke tests mock every `/api` call in the browser, so they need no backend.
+
+## Deploy the web app (Vercel)
+
+1. Import the repo in Vercel and set **Root Directory** to `frontend` (framework: Next.js).
+2. Set the environment variable `BACKEND_URL` to the Render URL, for example
+   `https://twiggy-genie-backend.onrender.com` (no trailing slash). Nothing else is needed. In
+   particular there is no `NEXT_PUBLIC_*` variable, because the browser never calls Render directly.
+3. On Render, add the Vercel URL to `CORS_ORIGINS` (for example `https://twiggy-genie.vercel.app`).
+   Requests are proxied server-side, so this is a safeguard rather than a requirement. In
+   `MCP_ALLOWED_HOSTS`, keep the Render host name and add the Vercel host name
+   (`twiggy-genie.vercel.app`), so `/mcp` works under either name.
+
+Streams run through a route handler with `maxDuration = 300`, which covers a whole Genie turn
+(15–25 s). Order tracking reconnects by itself when a stream ends.
 
 ## Testing
 
