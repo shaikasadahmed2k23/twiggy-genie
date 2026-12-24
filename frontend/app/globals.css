@@ -1,0 +1,107 @@
+@import "tailwindcss";
+
+/* Twiggy Genie: warm cream base, charcoal ink, one accent (deep saffron). */
+@theme {
+  --color-cream: #faf6ef;
+  --color-paper: #ffffff;
+  --color-sand: #f2ebdf;
+  --color-line: #e5dccd;
+  --color-line-strong: #cfc3b0;
+  --color-ink: #211d18;
+  --color-ink-soft: #4a433b;
+  --color-muted: #6b6157;
+  --color-accent: #c2410c;
+  --color-accent-deep: #9a3412;
+  --color-accent-soft: #fbeadf;
+  --color-veg: #2f7a3a;
+  --color-nonveg: #b3261e;
+  --color-egg: #b7791f;
+  --color-amber-ink: #8a4b06;
+  --color-amber-soft: #fdf1d8;
+  --color-amber-line: #ecc98a;
+  --color-danger: #a8231b;
+  --color-danger-soft: #fbe7e5;
+
+  --font-display: var(--font-fraunces), Georgia, serif;
+  --font-sans: var(--font-instrument), system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains), ui-monospace, monospace;
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+
+  --animate-pulse-soft: pulse-soft 1.6s ease-in-out infinite;
+  @keyframes pulse-soft {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.45;
+    }
+  }
+}
+
+html {
+  background: var(--color-cream);
+  color: var(--color-ink);
+}
+
+body {
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+::selection {
+  background: var(--color-accent-soft);
+}
+
+/* Three dots that breathe while Genie is working (no spinner). */
+.typing-dot {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin: 0 1.5px;
+  border-radius: 999px;
+  background: currentColor;
+  animation: typing 1.2s ease-in-out infinite;
+}
+.typing-dot:nth-child(2) {
+  animation-delay: 0.15s;
+}
+.typing-dot:nth-child(3) {
+  animation-delay: 0.3s;
+}
+@keyframes typing {
+  0%,
+  60%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .typing-dot,
+  .animate-pulse-soft {
+    animation: none;
+  }
+}
+
+/* Dashed divider for receipts and tickets. */
+.dashed {
+  background-image: linear-gradient(to right, var(--color-line-strong) 50%, transparent 0);
+  background-size: 8px 1px;
+  background-repeat: repeat-x;
+  height: 1px;
+}
