@@ -159,6 +159,9 @@ DELIVERY_FEE = 0                   # flat; 0 for now so total == subtotal and bu
 PREVIEW_TTL_MINUTES = 10           # a confirmation_id is valid this long
 HIGH_VALUE_THRESHOLD = 2000        # totals ABOVE this (rupees) need confirm_high_value=true
 ORDER_LIST_LIMIT = 20
+ORDER_STREAM_POLL_SECONDS = 2.0    # GET /api/orders/{id}/stream re-reads the (lazily advanced) status this often
+ORDER_STREAM_PING_SECONDS = 15.0   # an SSE comment this often keeps proxies from closing a quiet stream
+ORDER_STREAM_MAX_SECONDS = 600     # then the stream ends; clients reconnect if the order is still moving
 
 # Lazy, time-based lifecycle: seconds after placed_at at which each status is reached.
 STATUS_OFFSETS_SECONDS: tuple[tuple[str, int], ...] = (

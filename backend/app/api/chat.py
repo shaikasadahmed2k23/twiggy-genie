@@ -1,38 +1,32 @@
 """POST /api/chat (SSE stream of a Genie turn), GET /api/conversations, GET /api/conversations/{id}.
 
 All three need a web login token. Thin: the turn itself is app.agent.genie.run_turn.
+
+The turn runs in its own task, detached from the HTTP response: if the browser disconnects mid-
+stream, only the forwarding stops. The turn still finishes and stores its reply and tool rows.
 """
 from __future__ import annotations
 
-import json
+import asyncio
+import logging
 from collections.abc import AsyncIterator
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
-from fastapi.security import HTTPAuthorizationCredentials
 
-from app import db
 from app.agent import store
 from app.agent.genie import AgentEvent, run_turn
 from app.agent.llm import LLM
-from app.auth.deps import DbConn, WebUser, _bearer
-from app.auth.tokens import AuthUser, resolve_token
-from app.errors import AppError
+from app.api.sse import SSE_HEADERS, sse
+from app.auth.deps import DbConn, StreamWebUser, WebUser
 from app.models import ChatIn, ChatMessage, ConversationDetail, ConversationSummary
 
+log = logging.getLogger(__name__)
 router = APIRouter(tags=["chat"])
 
-
-def chat_user(creds: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)]) -> AuthUser:
-    """Web-token auth in its own short transaction, so a long chat stream holds no DB connection."""
-    if creds is None or creds.scheme.lower() != "bearer" or not creds.credentials:
-        raise AppError("UNAUTHORIZED", "Missing bearer token", status=401)
-    with db.transaction() as conn:
-        user = resolve_token(conn, creds.credentials.strip(), ("web",))
-    if user is None:
-        raise AppError("UNAUTHORIZED", "This needs a valid login token (from /api/auth/login)", status=401)
-    return user
+# Turns still running (a reference keeps a task alive until it finishes, even with no listener).
+running_turns: set[asyncio.Task[None]] = set()
 
 
 def chat_llm() -> LLM | None:
@@ -40,15 +34,38 @@ def chat_llm() -> LLM | None:
     return None
 
 
-def sse(event: AgentEvent) -> str:
-    """One Server-Sent Event."""
-    return f"event: {event.type}\ndata: {json.dumps(event.data, ensure_ascii=False, default=str)}\n\n"
+def detach(first: AgentEvent, events: AsyncIterator[AgentEvent]) -> tuple[AsyncIterator[str], asyncio.Task[None]]:
+    """Run the rest of a turn in its own task; return the SSE text stream that forwards its events
+    and the task. Closing the stream (a disconnect) does not stop the task."""
+    queue: asyncio.Queue[AgentEvent | None] = asyncio.Queue()
+
+    async def produce() -> None:
+        """Drive the turn to the end, whoever is listening."""
+        try:
+            async for event in events:
+                queue.put_nowait(event)
+        except Exception:  # run_turn handles its own failures; this is a last resort
+            log.exception("detached chat turn failed")
+        finally:
+            queue.put_nowait(None)
+
+    task = asyncio.create_task(produce())
+    running_turns.add(task)
+    task.add_done_callback(running_turns.discard)
+
+    async def forward() -> AsyncIterator[str]:
+        """The first event, then the rest as they come."""
+        yield sse(first.type, first.data)
+        while (event := await queue.get()) is not None:
+            yield sse(event.type, event.data)
+
+    return forward(), task
 
 
 @router.post("/api/chat")
 async def chat(
     body: ChatIn,
-    user: Annotated[AuthUser, Depends(chat_user)],
+    user: StreamWebUser,
     llm: Annotated[LLM | None, Depends(chat_llm)],
 ) -> StreamingResponse:
     """Run one Genie turn and stream its events (conversation, text_delta, tool_start, tool_end,
@@ -56,17 +73,8 @@ async def chat(
     normal JSON error before the stream starts."""
     events = run_turn(user.id, body.conversation_id, body.message, llm=llm)
     first = await anext(events)  # raises AppError (404 / 422) before anything is streamed
-
-    async def stream() -> AsyncIterator[str]:
-        """The first event, then the rest as they come."""
-        yield sse(first)
-        async for event in events:
-            yield sse(event)
-
-    return StreamingResponse(
-        stream(), media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    stream, _ = detach(first, events)
+    return StreamingResponse(stream, media_type="text/event-stream", headers=SSE_HEADERS)
 
 
 @router.get("/api/conversations")

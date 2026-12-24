@@ -8,7 +8,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from psycopg import Connection
 from psycopg.rows import DictRow
 
-from app.auth.tokens import AuthUser, resolve_token
+from app import db
+from app.auth.tokens import AuthUser, TokenKind, resolve_token
 from app.db import get_conn
 from app.errors import AppError
 
@@ -42,6 +43,29 @@ def web_user(
     return user
 
 
+def _short_lived(creds: HTTPAuthorizationCredentials | None, kinds: tuple[TokenKind, ...] | None, invalid: str) -> AuthUser:
+    """Resolve the token in its own short transaction (looked up via db at call time)."""
+    if creds is None or creds.scheme.lower() != "bearer" or not creds.credentials:
+        raise AppError("UNAUTHORIZED", "Missing bearer token", status=401)
+    with db.transaction() as conn:
+        user = resolve_token(conn, creds.credentials.strip(), kinds)
+    if user is None:
+        raise AppError("UNAUTHORIZED", invalid, status=401)
+    return user
+
+
+def stream_user(creds: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)]) -> AuthUser:
+    """Like current_user, for long streams: holds no DB connection for the stream's lifetime."""
+    return _short_lived(creds, None, "Invalid or expired token")
+
+
+def stream_web_user(creds: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)]) -> AuthUser:
+    """Like web_user, for long streams (Genie chat): holds no DB connection while streaming."""
+    return _short_lived(creds, ("web",), "This needs a valid login token (from /api/auth/login)")
+
+
 CurrentUser = Annotated[AuthUser, Depends(current_user)]
+StreamUser = Annotated[AuthUser, Depends(stream_user)]
+StreamWebUser = Annotated[AuthUser, Depends(stream_web_user)]
 WebUser = Annotated[AuthUser, Depends(web_user)]
 DbConn = Annotated[Connection[DictRow], Depends(get_conn)]
