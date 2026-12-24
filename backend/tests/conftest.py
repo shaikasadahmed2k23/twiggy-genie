@@ -4,6 +4,8 @@ rolled back, so it leaves nothing behind even in the test database."""
 from __future__ import annotations
 
 import os
+import random
+import time
 import warnings
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
@@ -105,6 +107,27 @@ def _dsn() -> str:
     return _TEST_DSN
 
 
+CHECK_LOCK_TIMEOUT = "500ms"
+CHECK_ATTEMPTS = 40
+
+
+def _pending_once() -> list[str]:
+    """One attempt at finding the pending migrations (rolled back); LockNotAvailable if a table stays
+    locked longer than CHECK_LOCK_TIMEOUT."""
+    pending: list[str] = []
+    with psycopg.connect(_dsn(), row_factory=dict_row, prepare_threshold=None, connect_timeout=15) as conn:
+        conn.execute("select pg_advisory_xact_lock(%s)", (MIGRATION_LOCK_KEY,))
+        conn.execute(f"set local lock_timeout = '{CHECK_LOCK_TIMEOUT}'")
+        for sql_file in sorted(MIGRATIONS.glob("*.sql"))[1:]:
+            sql_text = sql_file.read_text(encoding="utf-8")
+            before = conn.execute(_SCHEMA_FINGERPRINT).fetchone()
+            conn.execute(sql_text)  # type: ignore[arg-type]
+            if conn.execute(_SCHEMA_FINGERPRINT).fetchone() != before:
+                pending.append(sql_text)
+        conn.rollback()
+    return pending
+
+
 @pytest.fixture(scope="session")
 def pending_migrations() -> list[str]:
     """SQL of the migrations after 001 that the database doesn't have yet (checked once per
@@ -115,16 +138,18 @@ def pending_migrations() -> list[str]:
     parallel runs: DDL takes an exclusive table lock held until rollback, so applying it in every
     test would make the workers queue behind each other.
     """
-    pending: list[str] = []
-    with psycopg.connect(_dsn(), row_factory=dict_row, prepare_threshold=None, connect_timeout=15) as conn:
-        conn.execute("select pg_advisory_xact_lock(%s)", (MIGRATION_LOCK_KEY,))
-        for sql_file in sorted(MIGRATIONS.glob("*.sql"))[1:]:
-            sql_text = sql_file.read_text(encoding="utf-8")
-            before = conn.execute(_SCHEMA_FINGERPRINT).fetchone()
-            conn.execute(sql_text)  # type: ignore[arg-type]
-            if conn.execute(_SCHEMA_FINGERPRINT).fetchone() != before:
-                pending.append(sql_text)
-        conn.rollback()
+    # Even a no-op `alter table ... if not exists` takes an exclusive lock. Other workers' tests may
+    # already be running and holding locks on those tables, so this check must never be one side of a
+    # deadlock: it waits at most CHECK_LOCK_TIMEOUT for any lock (below Postgres' 1 s deadlock_timeout,
+    # so it always gives up first), rolls back, and tries again.
+    for attempt in range(CHECK_ATTEMPTS):
+        try:
+            pending = _pending_once()
+            break
+        except psycopg.errors.LockNotAvailable:
+            time.sleep(0.3 + random.random() * (1 + attempt / 4))
+    else:
+        raise pytest.UsageError("Could not check pending migrations: tables stayed locked. Apply the migrations.")
     if pending and os.environ.get("PYTEST_XDIST_WORKER"):
         warnings.warn(
             f"{len(pending)} migration(s) not applied to the database; tests apply them per test, "
