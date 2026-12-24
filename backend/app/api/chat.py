@@ -44,8 +44,11 @@ def detach(first: AgentEvent, events: AsyncIterator[AgentEvent]) -> tuple[AsyncI
         try:
             async for event in events:
                 queue.put_nowait(event)
-        except Exception:  # run_turn handles its own failures; this is a last resort
+        except Exception:  # run_turn handles its own failures; this is a last resort (e.g. storing failed)
             log.exception("detached chat turn failed")
+            queue.put_nowait(AgentEvent("error", {
+                "code": "INTERNAL_ERROR", "message": "Something went wrong. Please try again.",
+            }))
         finally:
             queue.put_nowait(None)
 

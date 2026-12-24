@@ -3,6 +3,7 @@ disconnect, city-aware suggestions, and the demo login."""
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
 from datetime import timedelta
 from typing import Any
 
@@ -12,7 +13,7 @@ from psycopg import Connection
 from psycopg.rows import DictRow
 
 from app import clock, config
-from app.agent.genie import run_turn
+from app.agent.genie import AgentEvent, run_turn
 from app.api.chat import detach
 from app.auth.tokens import resolve_token
 from app.services.demo import DEMO_EMAIL, DEMO_PASSWORD, ensure_demo_user
@@ -105,6 +106,20 @@ async def test_turn_finishes_and_is_stored_after_disconnect(
     ).fetchall()
     assert [r["role"] for r in rows] == ["user", "assistant", "tool", "assistant"]
     assert rows[-1]["content"]["reply"].startswith("Your cart is empty")
+
+
+async def test_turn_that_crashes_late_still_ends_with_an_error_event() -> None:
+    """If a turn fails outside run_turn's own handling (e.g. storing the reply), the browser gets an
+    error event instead of a stream that just stops."""
+    async def broken() -> AsyncIterator[AgentEvent]:
+        yield AgentEvent("text_delta", {"text": "Hi"})
+        raise RuntimeError("database went away")
+
+    stream, task = detach(AgentEvent("conversation", {"conversation_id": "c1"}), broken())
+    chunks = [chunk async for chunk in stream]
+    await task
+    assert [c.split("\n")[0] for c in chunks] == ["event: conversation", "event: text_delta", "event: error"]
+    assert '"INTERNAL_ERROR"' in chunks[-1] and "database" not in chunks[-1]
 
 
 def dish(name: str, price: int, spice: int = 1, cuisine: str = "Biryani", rating: float = 4.0) -> SafeDish:
