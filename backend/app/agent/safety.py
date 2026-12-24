@@ -47,6 +47,21 @@ HEDGE_WORDS = frozenset({
 })
 
 
+# A stated amount: "Rs 2,340", "Rs. 2340", "INR 2340", "₹ 2,340" (the web app's second-confirm button).
+_AMOUNT = re.compile(r"(?:₹|\brs\.?|\binr)\s*(\d[\d,]*)", re.IGNORECASE)
+
+
+def stated_amounts(text: str) -> list[int]:
+    """Rupee amounts written in the text ("Yes, confirm Rs 2,340" -> [2340])."""
+    return [int(m.replace(",", "")) for m in _AMOUNT.findall(text)]
+
+
+def confirms(text: str, total: int | None) -> bool:
+    """An explicit yes whose stated amounts (if any) all equal the previewed total."""
+    amounts = stated_amounts(text)
+    return is_affirmative(text) and (not amounts or (total is not None and all(a == total for a in amounts)))
+
+
 def _words(text: str) -> list[str]:
     """Lowercased words, apostrophes kept (don't), everything else a separator."""
     return re.findall(r"[a-z0-9']+", text.lower())
@@ -60,7 +75,7 @@ def is_affirmative(text: str) -> bool:
     """
     if "?" in text:
         return False
-    words = _words(text)
+    words = _words(_AMOUNT.sub(" ", text))  # a stated amount is checked separately (confirms)
     if not words or len(words) > 8 or any(w in HEDGE_WORDS for w in words):
         return False
     rest = " " + " ".join(words) + " "
@@ -247,6 +262,10 @@ def gate_place_order(state: AgentState, args: dict[str, Any], user_text: str) ->
         return _block(args, "CONFIRMATION_INVALID",
                       "Blocked: the user has not confirmed. Their latest message is not an explicit yes. "
                       "Ask them whether to place the order.")
+    if not confirms(user_text, state.total):
+        return _block(args, "CONFIRMATION_INVALID",
+                      f"Blocked: the amount the user confirmed does not match the preview total of Rs {state.total}. "
+                      "Show the preview again and ask them to confirm.")
     if state.requires_high_value_ack and state.stage != "high_value_asked":
         return _block(args, "HIGH_VALUE_ACK_REQUIRED",
                       f"Blocked: the total is Rs {state.total}, above Rs {HIGH_VALUE_THRESHOLD}. State this "
@@ -299,7 +318,7 @@ def finish_turn(state: AgentState, user_text: str, preview: dict[str, Any] | Non
         state.requires_high_value_ack = bool(preview["requires_high_value_ack"])
         state.shown_turn = current
     elif (state.stage == "previewed" and state.requires_high_value_ack and state.shown_turn == current - 1
-          and is_affirmative(user_text)):
+          and confirms(user_text, state.total)):
         state.stage, state.shown_turn = "high_value_asked", current
         if state.total is not None and not amount_mentioned(reply, state.total):
             reply = (reply.rstrip() + "\n\n" if reply.strip() else "") + (

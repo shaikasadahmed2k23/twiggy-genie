@@ -100,6 +100,18 @@ def test_high_value_needs_second_yes_after_amount() -> None:
     assert state.stage == "confirmed" and state.confirmation_id is None
 
 
+def test_web_app_confirm_buttons_count_only_with_the_right_amount() -> None:
+    """'Yes, place it' and 'Yes, confirm Rs X' are a yes; a wrong amount is not."""
+    assert is_affirmative("Yes, place it") and is_affirmative("Yes, confirm \u20b92,400")
+    state = previewed(2400, hv=True)
+    finish_turn(state, "Yes, place it", None, None, "The total is Rs 2400. Confirm again?")
+    assert state.stage == "high_value_asked"
+    args = {"confirmation_id": CID, "confirm_high_value": True}
+    assert gate_tool_call(state, "place_order", args, "Yes, confirm Rs 2,400").code is None
+    wrong = gate_tool_call(state, "place_order", args, "Yes, confirm \u20b9240")
+    assert wrong.blocked and wrong.code == "CONFIRMATION_INVALID"
+
+
 def test_any_other_message_resets_the_preview() -> None:
     """After a preview, a turn that is not a yes leaves no usable confirmation for the next turn."""
     state = previewed()
