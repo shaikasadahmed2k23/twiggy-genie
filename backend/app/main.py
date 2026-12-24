@@ -11,7 +11,7 @@ from psycopg import Error as PsycopgError
 from psycopg_pool import PoolTimeout
 
 from app import db
-from app.api import auth, cart, chat, eval as eval_api, mcp_tokens, orders, profile, restaurants
+from app.api import auth, cart, chat, eval as eval_api, mcp_tokens, orders, profile, restaurants, suggestions
 from app.config import get_settings
 from app.errors import install_error_handlers
 from app.mcp_server.server import mcp_endpoint, run_session_manager
@@ -57,6 +57,7 @@ app.include_router(restaurants.router)
 app.include_router(cart.router)
 app.include_router(orders.router)
 app.include_router(chat.router)
+app.include_router(suggestions.router)
 
 # Both spellings are real routes: a Mount would 307-redirect /mcp -> /mcp/, which MCP clients don't follow.
 app.router.add_route("/mcp", mcp_endpoint, include_in_schema=False)
