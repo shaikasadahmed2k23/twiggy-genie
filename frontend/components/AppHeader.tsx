@@ -22,10 +22,10 @@ export function AppHeader({ children }: { children?: React.ReactNode }) {
   }
   return (
     <header className="sticky top-0 z-30 border-b border-line bg-cream">
-      <div className="flex h-14 items-center gap-4 px-4 sm:px-6">
+      <div className="flex h-14 items-center gap-3 px-3 sm:gap-4 sm:px-6">
         {children}
         <Logo href="/chat" />
-        <nav aria-label="Main" className="ml-auto flex items-center gap-1 text-sm">
+        <nav aria-label="Main" className="ml-auto flex items-center gap-0.5 text-sm sm:gap-1">
           {LINKS.map((l) => {
             const active = path === l.href || path.startsWith(l.href + "/");
             return (
@@ -34,7 +34,7 @@ export function AppHeader({ children }: { children?: React.ReactNode }) {
                 href={l.href}
                 aria-current={active ? "page" : undefined}
                 className={cx(
-                  "rounded-md px-2.5 py-1.5 font-medium transition-colors",
+                  "rounded-md px-2 py-1.5 font-medium transition-colors sm:px-2.5",
                   active ? "bg-sand text-ink" : "text-ink-soft hover:bg-sand",
                 )}
               >
@@ -42,7 +42,7 @@ export function AppHeader({ children }: { children?: React.ReactNode }) {
               </Link>
             );
           })}
-          <button onClick={logout} className="rounded-md px-2.5 py-1.5 font-medium text-ink-soft hover:bg-sand">
+          <button onClick={logout} className="hidden rounded-md px-2.5 py-1.5 font-medium text-ink-soft hover:bg-sand sm:block">
             Log out
           </button>
         </nav>

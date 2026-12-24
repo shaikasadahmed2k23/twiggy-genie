@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { api, ApiError } from "@/lib/api";
-import { cx, dateTime, rupees, statusLabel } from "@/lib/format";
+import { cx, dateTime, items, rupees, statusLabel } from "@/lib/format";
 import type { Order, OrderSummary } from "@/lib/types";
 import { AppHeader } from "./AppHeader";
 import { Tracker } from "./Tracker";
@@ -49,7 +49,7 @@ export function OrdersList() {
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-medium">{o.restaurant_name}</p>
                   <p className="text-sm text-muted">
-                    {dateTime(o.placed_at)} · {o.item_count} items
+                    {dateTime(o.placed_at)} · {items(o.item_count)}
                   </p>
                 </div>
                 <div className="text-right">

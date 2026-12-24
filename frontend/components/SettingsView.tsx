@@ -20,6 +20,11 @@ export function SettingsView() {
           <ProfileForm submitLabel="Save changes" />
         </section>
         <ConnectAssistant />
+        <div className="sm:hidden">
+          <Button variant="secondary" className="w-full" onClick={() => void logout()}>
+            Log out
+          </Button>
+        </div>
       </div>
     </Page>
   );
@@ -75,7 +80,8 @@ function ConnectAssistant() {
     2,
   );
   const cursor = JSON.stringify({ mcpServers: { "twiggy-genie": { url, headers: { Authorization: `Bearer ${token}` } } } }, null, 2);
-  const active = tokens?.filter((t) => t.active) ?? [];
+  // Genie mints its own 1-hour tokens server-side for chat; only show tokens made here (30 days).
+  const active = tokens?.filter((t) => t.active && !isGenieToken(t)) ?? [];
 
   return (
     <section aria-labelledby="mcp-h" className="rounded-lg border border-line bg-paper p-5 sm:p-7">
@@ -139,6 +145,19 @@ function ConnectAssistant() {
       </div>
     </section>
   );
+}
+
+/** Genie's own short-lived chat token (lifetime of 2 hours or less), not one the user created. */
+function isGenieToken(t: McpTokenInfo): boolean {
+  if (!t.expires_at) return false;
+  return new Date(t.expires_at).getTime() - new Date(t.created_at).getTime() <= 2 * 3600_000;
+}
+
+/** Forget the session and go to the login page. */
+async function logout() {
+  await fetch("/session/logout", { method: "POST" });
+  // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+  window.location.assign("/login");
 }
 
 /** A value with a copy button. */

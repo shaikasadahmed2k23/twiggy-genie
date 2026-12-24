@@ -1,4 +1,4 @@
-import { allergenLabel, rupees } from "@/lib/format";
+import { allergenLabel, items, rupees } from "@/lib/format";
 import type { Cart } from "@/lib/types";
 import { Chip, Skeleton, Spice, VegMark } from "./ui";
 
@@ -18,7 +18,7 @@ export function CartPanel({ cart, profileAllergens }: { cart: Cart | null; profi
     <div className="flex flex-col gap-4 p-5" aria-live="polite">
       <div className="flex items-baseline justify-between">
         <h2 className="font-display text-lg font-semibold">Your cart</h2>
-        {cart.item_count > 0 && <span className="text-sm text-muted">{cart.item_count} items</span>}
+        {cart.item_count > 0 && <span className="text-sm text-muted">{items(cart.item_count)}</span>}
       </div>
 
       {cart.items.length === 0 ? (

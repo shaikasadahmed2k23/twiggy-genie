@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, handleUnauthorized } from "@/lib/api";
-import { clock, cx, rupees, statusLabel } from "@/lib/format";
+import { clock, cx, items, rupees, statusLabel } from "@/lib/format";
 import { readSse } from "@/lib/sse";
 import { ORDER_STEPS, type Order } from "@/lib/types";
 import { Button, Notice } from "./ui";
@@ -81,7 +81,7 @@ export function Tracker({ initial, onChange, compact = false }: { initial: Order
         <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-muted">Order {order.id.slice(0, 8)}</p>
         <h2 className="mt-1 font-display text-lg font-semibold leading-tight">{order.restaurant_name}</h2>
         <p className="text-sm text-muted">
-          {order.items.reduce((n, i) => n + i.quantity, 0)} items · {rupees(order.total)}
+          {items(order.items.reduce((n, i) => n + i.quantity, 0))} · {rupees(order.total)}
         </p>
       </div>
 

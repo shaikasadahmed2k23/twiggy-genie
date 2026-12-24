@@ -36,7 +36,7 @@ export function Button({
 /** Wordmark: "Twiggy" in the display face, "Genie" in the accent. */
 export function Logo({ href = "/" }: { href?: string }) {
   return (
-    <Link href={href} className="font-display text-xl font-semibold tracking-tight text-ink" aria-label="Twiggy Genie home">
+    <Link href={href} className="whitespace-nowrap font-display text-lg font-semibold tracking-tight text-ink sm:text-xl" aria-label="Twiggy Genie home">
       Twiggy <span className="text-accent">Genie</span>
     </Link>
   );

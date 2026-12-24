@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, handleUnauthorized, toApiError } from "@/lib/api";
 import { applyEvent, CONFIRM_TEXT, errorMessage, newTurn, settlePending, turnsFromHistory, type Block, type ToolBlock, type Turn } from "@/lib/chat";
-import { cx, rupees, seconds, statusLabel } from "@/lib/format";
+import { cx, items, rupees, seconds, statusLabel } from "@/lib/format";
 import { readSse } from "@/lib/sse";
 import type { Cart, ConversationDetail, ConversationSummary, Order, OrderList, Profile } from "@/lib/types";
 import { AppHeader } from "./AppHeader";
@@ -194,7 +194,6 @@ export function ChatApp() {
           type="button"
           onClick={() => setDrawer(true)}
           className="rounded-md border border-line-strong px-2.5 py-1 text-sm font-medium lg:hidden"
-          aria-label="Open conversations"
         >
           Chats
         </button>
@@ -413,7 +412,7 @@ function MobileCartBar({ cart, order, onOpen }: { cart: Cart | null; order: Orde
       className="mb-2 flex w-full items-center justify-between rounded-md border border-line-strong bg-paper px-3 py-2 text-sm lg:hidden"
     >
       <span className="font-medium">
-        {activeOrder ? `Order · ${statusLabel(order.status)}` : `Cart · ${cart!.item_count} items`}
+        {activeOrder ? `Order · ${statusLabel(order.status)}` : `Cart · ${items(cart!.item_count)}`}
       </span>
       <span className="font-mono">{activeOrder ? "Track" : rupees(cart!.total)}</span>
     </button>

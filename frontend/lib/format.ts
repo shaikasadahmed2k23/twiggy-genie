@@ -47,6 +47,11 @@ export function statusLabel(s: string): string {
   return STATUS_LABELS[s] ?? s;
 }
 
+/** 1 -> "1 item", 3 -> "3 items". */
+export function items(n: number): string {
+  return `${n} ${n === 1 ? "item" : "items"}`;
+}
+
 /** Join class names, skipping falsy ones. */
 export function cx(...parts: (string | false | null | undefined)[]): string {
   return parts.filter(Boolean).join(" ");
