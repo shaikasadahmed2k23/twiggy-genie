@@ -51,7 +51,8 @@ frontend/
   `CONFIRMATION_INVALID`, `CONFIRMATION_EXPIRED`, `CART_CHANGED`, `HIGH_VALUE_ACK_REQUIRED`,
   `NOT_FOUND`, `CANCEL_NOT_ALLOWED`, `UNAUTHORIZED`, `INVALID_CREDENTIALS`, `EMAIL_TAKEN`,
   `VALIDATION_ERROR`, `CART_EMPTY`, `INTERNAL_ERROR` (MCP tools: an unexpected failure, no details leaked),
-  `LLM_UNAVAILABLE` (Genie chat: every LLM provider failed or timed out; friendly message, retry later).
+  `LLM_UNAVAILABLE` (Genie chat: every LLM provider failed or timed out; friendly message, retry later),
+  `RATE_LIMITED` (429 with Retry-After: too many eval-token, signup or login requests).
 - No secrets in code. Everything goes through `.env`, and `.env.example` is kept updated.
 - Small commits with clear messages. Run `pytest` before every commit.
 - After each feature, write a short note in `docs/ai-usage-log.md`: what AI wrote, what I checked or changed.

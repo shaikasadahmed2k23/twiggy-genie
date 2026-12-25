@@ -15,13 +15,15 @@ class AppError(Exception):
     by default every error rolls the request back.
     """
 
-    def __init__(self, code: str, message: str, status: int = 400, *, commit: bool = False) -> None:
-        """Store code, human message, HTTP status and whether to commit anyway."""
+    def __init__(self, code: str, message: str, status: int = 400, *, commit: bool = False,
+                 headers: dict[str, str] | None = None) -> None:
+        """Store code, human message, HTTP status, whether to commit anyway, and extra response headers."""
         super().__init__(message)
         self.code = code
         self.message = message
         self.status = status
         self.commit = commit
+        self.headers = headers or {}
 
 
 def error_body(code: str, message: str) -> dict[str, dict[str, str]]:
@@ -35,8 +37,8 @@ def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def _app_error(_: Request, exc: AppError) -> JSONResponse:
         """Render AppError."""
-        headers = {"WWW-Authenticate": "Bearer"} if exc.status == 401 else None
-        return JSONResponse(error_body(exc.code, exc.message), status_code=exc.status, headers=headers)
+        headers = {**({"WWW-Authenticate": "Bearer"} if exc.status == 401 else {}), **exc.headers}
+        return JSONResponse(error_body(exc.code, exc.message), status_code=exc.status, headers=headers or None)
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:

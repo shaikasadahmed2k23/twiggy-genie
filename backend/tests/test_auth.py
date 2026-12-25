@@ -1,6 +1,7 @@
 """Eval token contract, 401 on bad tokens, signup/login, and per-user profile isolation."""
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 from psycopg import Connection
 from psycopg.rows import DictRow
@@ -166,3 +167,31 @@ def test_mcp_token_cache_never_outlives_the_token_and_clears_on_revoke() -> None
     assert cached_user("tg_expired") is None and cached_user("tg_off") is None
     forget_cached_tokens()
     assert cached_user("tg_live") is None
+
+
+def test_eval_token_is_rate_limited_per_ip(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """300 eval tokens a minute per IP (graders call it a lot); over that, 429 RATE_LIMITED with
+    Retry-After, and another IP is not affected. The mechanism is checked with a limit of 3."""
+    from app import ratelimit
+
+    assert ratelimit.EVAL_TOKEN_PER_IP.limit == 300
+    monkeypatch.setattr(ratelimit, "EVAL_TOKEN_PER_IP", ratelimit.Rule("eval_token_ip", 3))
+    body = {"diet": "veg", "allergens": [], "city": "Pune", "budget": 500}
+    me = {"x-forwarded-for": "203.0.113.7"}
+    for _ in range(3):
+        assert client.post("/api/eval/token", json=body, headers=me).status_code == 200
+    r = client.post("/api/eval/token", json=body, headers=me)
+    assert r.status_code == 429 and r.json()["error"]["code"] == "RATE_LIMITED"
+    assert int(r.headers["retry-after"]) >= 1
+    assert client.post("/api/eval/token", json=body, headers={"x-forwarded-for": "198.51.100.2"}).status_code == 200
+
+
+def test_login_is_rate_limited_per_email_whatever_the_ip(client: TestClient) -> None:
+    """Guessing one account's password from many IPs still stops after 10 tries a minute."""
+    for i in range(10):
+        r = client.post("/api/auth/login", json={"email": "victim@example.com", "password": "wrong"},
+                        headers={"x-forwarded-for": f"192.0.2.{i}"})
+        assert r.status_code == 401
+    r = client.post("/api/auth/login", json={"email": "Victim@example.com", "password": "wrong"},
+                    headers={"x-forwarded-for": "192.0.2.99"})
+    assert r.status_code == 429 and r.json()["error"]["code"] == "RATE_LIMITED"

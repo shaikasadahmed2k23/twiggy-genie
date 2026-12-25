@@ -7,7 +7,8 @@ export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
 /** Request headers worth passing to the backend (never the browser's cookies). */
-const FORWARD_REQUEST = ["accept", "content-type", "authorization"];
+// x-forwarded-for: Vercel puts the browser's IP first, so the backend's per-IP rate limits see each user, not Vercel.
+const FORWARD_REQUEST = ["accept", "content-type", "authorization", "x-forwarded-for"];
 /** Response headers worth passing back. */
 const FORWARD_RESPONSE = ["content-type", "cache-control", "retry-after", "location"];
 

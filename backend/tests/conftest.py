@@ -267,14 +267,17 @@ def anyio_backend() -> str:
 @pytest.fixture(autouse=True)
 def _inline_tool_logs_and_no_token_cache(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Tests share one rolled-back connection, so the MCP call log is written inline (not from a
-    background task); and the /mcp token cache starts empty (each test is its own world)."""
+    background task); the /mcp token cache and the rate limits start empty (each test is its own world)."""
+    from app import ratelimit
     from app.auth import tokens
     from app.mcp_server import tools
 
     monkeypatch.setattr(tools, "LOG_IN_BACKGROUND", False)
     tokens.forget_cached_tokens()
+    ratelimit.reset()  # rate limits count per test
     yield
     tokens.forget_cached_tokens()
+    ratelimit.reset()
 
 
 @pytest.fixture

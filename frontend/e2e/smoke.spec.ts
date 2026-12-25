@@ -110,3 +110,38 @@ test("LLM_UNAVAILABLE shows a friendly message and Try again resends", async ({ 
   expect(sent).toEqual(["kuch spicy veg, 300 ke andar", "kuch spicy veg, 300 ke andar"]);
   await expect(page.getByText("Genie is busy right now")).toHaveCount(0);
 });
+
+test("reopening an old chat redraws its order ticket and puts its order back in the tracker", async ({ page, context }) => {
+  await signedIn(context, page);
+  const now = new Date().toISOString();
+  const order = {
+    id: "o1-0000-4000-8000-000000000009", restaurant_id: "R004", restaurant_name: "Royal Corner 4", status: "PLACED",
+    items: preview().items, subtotal: 228, delivery_fee: 30, total: 258, eta_minutes: 34, estimated_delivery_at: now,
+    simulated_delivery_at: new Date(Date.now() + 240_000).toISOString(), demo_time_compressed: true,
+    delivery_address: "Road No. 12, Banjara Hills", placed_at: now, cancelled_at: null, can_cancel: true,
+    events: [{ status: "PLACED", at: now }],
+  };
+  await page.route("**/api/conversations", (route) =>
+    route.fulfill({ json: [{ id: "c9", title: "veg biryani under 300", created_at: now, updated_at: now, turns: 2 }] }));
+  const msg = (id: number, role: string, turn: number, content: Record<string, unknown>) =>
+    ({ id, role, turn, content, created_at: now, latency_ms: role === "assistant" ? 9000 : null, llm_provider: "gemini" });
+  await page.route("**/api/conversations/c9", (route) => route.fulfill({ json: { id: "c9", title: "veg biryani under 300", messages: [
+    msg(1, "user", 0, { text: "veg biryani under 300" }),
+    msg(2, "assistant", 0, { text: "Here is your order. Shall I place it?", reply: "Here is your order.", preview: preview() }),
+    msg(3, "user", 1, { text: "Yes, place it" }),
+    msg(4, "assistant", 1, { text: "Placed!", reply: "Placed!", order }),
+  ] } }));
+  await page.route(`**/api/orders/${order.id}`, (route) => route.fulfill({ json: order }));
+  await page.route(`**/api/orders/${order.id}/stream`, (route) =>
+    route.fulfill({ status: 200, headers: { "content-type": "text/event-stream" }, body: sse([["order", order]]) }));
+
+  await page.goto("/chat");
+  if (test.info().project.name === "mobile") await page.getByRole("button", { name: "Chats" }).click(); // the drawer
+  await page.getByRole("button", { name: /veg biryani under 300/ }).filter({ visible: true }).click();
+
+  const ticket = page.getByRole("region", { name: "Order ticket" });
+  await expect(ticket).toBeVisible();
+  await expect(ticket.getByTestId("ticket-total")).toHaveText("₹258");
+  await expect(ticket.getByRole("button", { name: "Yes, place it" })).toHaveCount(0); // already placed
+  await expect(page.getByText(/Order · Placed/).filter({ visible: true }).first()).toBeVisible(); // tab (desktop) or bar (mobile)
+});

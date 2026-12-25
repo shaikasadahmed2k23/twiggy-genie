@@ -3,11 +3,12 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, status
+from fastapi import APIRouter, Depends, Request, status
 from pydantic import BaseModel, EmailStr, Field
 
 from app.auth.deps import DbConn
 from app.config import MIN_PASSWORD_LENGTH
+from app.ratelimit import limit_login, limit_signup
 from app.services import users
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -35,7 +36,7 @@ class TokenOut(BaseModel):
     user_id: UUID
 
 
-@router.post("/signup", status_code=status.HTTP_201_CREATED)
+@router.post("/signup", status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_signup)])
 def signup(body: SignupIn, conn: DbConn) -> TokenOut:
     """Create an account and return a web token."""
     user_id, token = users.signup(conn, body.email, body.password, body.name)
@@ -43,7 +44,8 @@ def signup(body: SignupIn, conn: DbConn) -> TokenOut:
 
 
 @router.post("/login")
-def login(body: LoginIn, conn: DbConn) -> TokenOut:
-    """Exchange email + password for a new web token."""
+def login(body: LoginIn, request: Request, conn: DbConn) -> TokenOut:
+    """Exchange email + password for a new web token (limited per IP and per email)."""
+    limit_login(request, body.email)
     user_id, token = users.login(conn, body.email, body.password)
     return TokenOut(token=token, user_id=user_id)

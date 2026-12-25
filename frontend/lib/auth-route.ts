@@ -8,7 +8,8 @@ export async function authenticate(request: Request, backendPath: string): Promi
   try {
     upstream = await fetch(new URL(backendPath, BACKEND_URL), {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      // The browser's IP (Vercel puts it first), so the backend's per-IP limits see this user, not Vercel.
+      headers: { "content-type": "application/json", "x-forwarded-for": request.headers.get("x-forwarded-for") ?? "" },
       body: await request.text(),
       cache: "no-store",
     });

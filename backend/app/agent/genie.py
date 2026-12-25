@@ -654,6 +654,10 @@ async def _run_turn(user_id: UUID, conversation_id: str | None, user_text: str, 
         llm_model="+".join(dict.fromkeys(turn.models)) or "none",
     )
     final = {"text": final_text, "text_signature": final_sig, "reply": reply, "prompt_version": PROMPT_VERSION}
+    if turn.preview is not None:  # so a reopened chat can redraw its order ticket and tracker
+        final["preview"] = turn.preview
+    if turn.order is not None:
+        final["order"] = turn.order
     if error is not None:
         final["error"] = error.data["code"]
     mark = timer.now_ms()

@@ -135,6 +135,9 @@ export function turnsFromHistory(messages: ChatMessage[]): Turn[] {
     } else {
       const text = String(c.text ?? c.reply ?? "").trim();
       if (text) turn.blocks.push({ kind: "text", key: `h-${m.id}`, text });
+      // Stored with the turn's final message, so the ticket is redrawn as it was.
+      if (c.preview && typeof c.preview === "object") turn.preview = c.preview as Preview;
+      if (c.order && typeof c.order === "object") turn.order = c.order as Order;
       if (typeof c.error === "string") {
         turn.state = "error";
         turn.error = { code: c.error, message: errorMessage(c.error) };

@@ -13,7 +13,6 @@ export default function OnboardingPage() {
         <Logo href="/chat" />
       </header>
       <main className="mx-auto max-w-2xl pb-20 pt-6">
-        <p className="text-sm font-medium uppercase tracking-[0.14em] text-accent">Step 1 of 1</p>
         <h1 className="mt-2 font-display text-3xl font-semibold tracking-tight sm:text-4xl">How do you like to eat?</h1>
         <p className="mt-2 max-w-lg text-ink-soft">
           Genie uses this on every search and every cart change. You can change it any time in Settings.

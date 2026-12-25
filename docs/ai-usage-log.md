@@ -258,3 +258,23 @@ Frontend (`frontend/`, Next.js 16):
 - **Result:** 43/46 -> 45/46, with 0 safety violations both times. The details are in `backend/evals/REPORT.md`.
 
 **I checked / changed:** _(fill in)_
+
+## Day 5 parts 4-5: bonuses, polish, safety
+
+**AI wrote / changed:**
+- **"My usual":** `track_order` with no id, then the items are re-added and previewed. The agent's order view now keeps `dish_id`.
+- **Hinglish:** the prompt now says to reply in the user's style.
+- **Voice input:** a mic button using the Web Speech API in `en-IN`.
+- **Time-aware suggestions:** India time of day, and only restaurants open now by `open_hours`, including hours past midnight.
+- **Reopened chats:** a turn's preview/order is stored with its final message, so reopening redraws the ticket and puts the order back in the tracker.
+- **Rate limits** (in memory, 429 `RATE_LIMITED` with Retry-After; Vercel forwards the browser's IP):
+  - `POST /api/eval/token`: 300/min per IP;
+  - signup: 10/min;
+  - login: 20/min per IP and 10/min per email.
+- **Secrets scan:** all 39 commits checked; nothing found.
+- **Small fixes:** "Step 1 of 1" removed from onboarding; `docs/day4-agent-report.md` deleted.
+
+**Found while testing -> what changed:**
+- Genie's compact view of `track_order` dropped dish ids, so it could not re-add a past order. It now keeps them, and `tests/test_usual_order.py` covers it.
+
+**I checked / changed:** _(fill in)_

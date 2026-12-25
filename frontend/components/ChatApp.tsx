@@ -139,7 +139,18 @@ export function ChatApp() {
     try {
       const detail = await api<ConversationDetail>(`/conversations/${id}`);
       stick.current = true;
-      setTurns(turnsFromHistory(detail.messages));
+      const history = turnsFromHistory(detail.messages);
+      setTurns(history);
+      // This chat's latest order goes back in the tracker, with its status as of now.
+      const last = history.findLast((t) => t.order)?.order;
+      if (last) {
+        api<Order>(`/orders/${last.id}`)
+          .then((fresh) => {
+            setOrder(fresh);
+            setPanel("order");
+          })
+          .catch(() => undefined);
+      }
     } catch {
       setTurns([]);
     } finally {
