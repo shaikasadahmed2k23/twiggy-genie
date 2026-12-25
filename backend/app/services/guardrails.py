@@ -49,6 +49,16 @@ def diet_allows(diet: Diet, dish: DishFacts) -> bool:
     raise ValueError(f"unknown diet: {diet!r}")
 
 
+DIET_RANK: dict[str, int] = {"nonveg": 0, "eggetarian": 1, "veg": 2, "jain": 3}
+
+
+def stricter_diet(a: Diet | None, b: Diet | None) -> Diet | None:
+    """The stricter of two diets (None = nothing stated). A stated diet can only narrow, never widen."""
+    if a is None or b is None:
+        return a or b
+    return a if DIET_RANK[a] >= DIET_RANK[b] else b
+
+
 def allergen_conflicts(user_allergens: Iterable[str], dish: DishFacts) -> list[str]:
     """Allergens the dish contains that the user must avoid (sorted; empty list = safe)."""
     avoid = {a.strip().lower() for a in user_allergens}

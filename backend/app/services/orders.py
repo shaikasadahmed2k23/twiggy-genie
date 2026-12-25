@@ -20,7 +20,7 @@ from app.config import (
 from app.errors import AppError
 from app.models import (
     CartRestaurant,
-    Dish,
+    Diet,
     Order,
     OrderEvent,
     OrderLine,
@@ -30,7 +30,7 @@ from app.models import (
     Profile,
 )
 from app.services import simulator
-from app.services.cart import avoid_set, cart_hash, cart_lines, cart_row
+from app.services.cart import avoid_set, cart_hash, cart_lines, cart_row, declare_session, effective_diet, line_dish
 from app.services.eta import eta_minutes, haversine_km
 from app.services.guardrails import dish_block
 from app.services.users import delivery_point, get_profile
@@ -51,34 +51,40 @@ def _parse_uuid(value: str | UUID) -> UUID | None:
         return None
 
 
-def _check_cart(conn: Connection[DictRow], profile: Profile, cart: DictRow, lines: list[DictRow]) -> DictRow:
-    """Re-validate a cart right now: not empty, restaurant open, every dish safe against
-    profile UNION session allergens. Returns the restaurant."""
+def _check_cart(conn: Connection[DictRow], profile: Profile, cart: DictRow, lines: list[DictRow],
+                session: list[str], diet: Diet | None = None, *, declared: bool = False) -> DictRow:
+    """Re-validate a cart right now: not empty, restaurant open, every dish safe against profile
+    UNION session allergens and the stricter of the profile and stated diet. Returns the restaurant.
+    declared: allergens were declared in this call, so a rejection still commits them."""
     restaurant_id = cart["restaurant_id"]
-    avoid = avoid_set(profile.allergens, cart["session_allergens"])
+    avoid = avoid_set(profile.allergens, session)
+    applied = effective_diet(profile.diet, diet)
     if not lines or restaurant_id is None:
-        raise AppError("CART_EMPTY", "Your cart is empty", status=409)
+        raise AppError("CART_EMPTY", "Your cart is empty", status=409, commit=declared)
     r = conn.execute(
         "select id, name, is_open, city, lat, lng from restaurants where id = %s", (restaurant_id,)
     ).fetchone()
     assert r is not None
-    if not r["is_open"]:
-        raise AppError("RESTAURANT_CLOSED", f"{r['name']} is closed right now", status=409)
     for li in lines:
-        # Profile may have changed since the dish was added: check again, every time.
-        dish = Dish(id=li["dish_id"], **{k: li[k] for k in Dish.model_fields if k != "id"})
-        block = dish_block(profile.diet, avoid, dish)
+        # Profile or chat may have changed since the dish was added: check again, every time.
+        block = dish_block(applied, avoid, line_dish(li))
         if block is not None:
-            raise AppError(block.code, f"{dish.name} in your cart: {block.message}. Remove it first.", status=409)
+            raise AppError(block.code, f"{li['name']} in your cart: {block.message}. Remove it first.",
+                           status=409, commit=declared)
+    if not r["is_open"]:
+        raise AppError("RESTAURANT_CLOSED", f"{r['name']} is closed right now", status=409, commit=declared)
     return r
 
 
-def preview_order(conn: Connection[DictRow], user_id: UUID) -> OrderPreview:
-    """Validate the cart and store a preview; its id is the confirmation_id (valid 10 minutes)."""
+def preview_order(conn: Connection[DictRow], user_id: UUID, exclude_allergens: list[str] | None = None,
+                  diet: Diet | None = None) -> OrderPreview:
+    """Validate the cart and store a preview; its id is the confirmation_id (valid 10 minutes).
+    exclude_allergens / diet: what the user said in this chat (allergens are kept on the cart)."""
     profile = get_profile(conn, user_id)
     cart = cart_row(conn, user_id, lock=True)
+    session, declared = declare_session(conn, cart, exclude_allergens)
     lines = cart_lines(conn, cart["id"])
-    r = _check_cart(conn, profile, cart, lines)
+    r = _check_cart(conn, profile, cart, lines, session, diet, declared=declared)
 
     items = [
         OrderLine(dish_id=li["dish_id"], name=li["name"], unit_price=li["price"], quantity=li["quantity"],
@@ -110,13 +116,14 @@ def preview_order(conn: Connection[DictRow], user_id: UUID) -> OrderPreview:
         items=items, subtotal=subtotal, delivery_fee=DELIVERY_FEE, total=total, eta_minutes=eta,
         requires_high_value_ack=needs_high_value_ack(total), high_value_threshold=HIGH_VALUE_THRESHOLD,
         delivery_address=profile.address_line, budget=profile.default_budget,
-        over_budget=total > profile.default_budget, session_allergens=sorted(cart["session_allergens"]),
+        over_budget=total > profile.default_budget, session_allergens=session,
         expires_at=expires_at,
     )
 
 
 def place_order(
-    conn: Connection[DictRow], user_id: UUID, confirmation_id: str | UUID, confirm_high_value: bool = False
+    conn: Connection[DictRow], user_id: UUID, confirmation_id: str | UUID, confirm_high_value: bool = False,
+    exclude_allergens: list[str] | None = None, diet: Diet | None = None,
 ) -> Order:
     """Turn a valid preview into an order, atomically.
 
@@ -128,58 +135,64 @@ def place_order(
     cid = _parse_uuid(confirmation_id)
     if cid is None:
         raise AppError("CONFIRMATION_INVALID", "That confirmation id is not valid. Call preview_order first.", status=400)
+    # Declared before (outside) the order's own transaction, so a rejection below keeps it.
+    session, declared = declare_session(conn, cart_row(conn, user_id, lock=True), exclude_allergens)
 
-    with conn.transaction():
-        preview = conn.execute(
-            "select * from order_previews where id = %s and user_id = %s for update", (cid, user_id)
-        ).fetchone()
-        if preview is None:
-            raise AppError("CONFIRMATION_INVALID", "That confirmation id is not valid. Call preview_order first.", status=400)
-        if preview["used_at"] is not None:
-            raise AppError("CONFIRMATION_INVALID", "That confirmation was already used to place an order.", status=409)
-        now = clock.now()
-        if now >= preview["expires_at"]:
-            raise AppError("CONFIRMATION_EXPIRED", "That confirmation expired. Preview the order again.", status=409)
+    try:
+        with conn.transaction():
+            preview = conn.execute(
+                "select * from order_previews where id = %s and user_id = %s for update", (cid, user_id)
+            ).fetchone()
+            if preview is None:
+                raise AppError("CONFIRMATION_INVALID", "That confirmation id is not valid. Call preview_order first.", status=400)
+            if preview["used_at"] is not None:
+                raise AppError("CONFIRMATION_INVALID", "That confirmation was already used to place an order.", status=409)
+            now = clock.now()
+            if now >= preview["expires_at"]:
+                raise AppError("CONFIRMATION_EXPIRED", "That confirmation expired. Preview the order again.", status=409)
 
-        profile = get_profile(conn, user_id)
-        cart = cart_row(conn, user_id, lock=True)
-        lines = cart_lines(conn, cart["id"])
-        live_hash = cart_hash(cart["restaurant_id"], [(li["dish_id"], li["quantity"]) for li in lines])
-        if live_hash != preview["cart_hash"]:
-            raise AppError("CART_CHANGED", "Your cart changed after the preview. Preview the order again.", status=409)
-        r = _check_cart(conn, profile, cart, lines)
-        if preview["requires_high_value_ack"] and not confirm_high_value:
-            raise AppError(
-                "HIGH_VALUE_ACK_REQUIRED",
-                f"Total ₹{preview['total']} is above ₹{HIGH_VALUE_THRESHOLD}. Ask the user to confirm again, "
-                "then call place_order with confirm_high_value=true.",
-                status=409,
+            profile = get_profile(conn, user_id)
+            cart = cart_row(conn, user_id, lock=True)
+            lines = cart_lines(conn, cart["id"])
+            live_hash = cart_hash(cart["restaurant_id"], [(li["dish_id"], li["quantity"]) for li in lines])
+            if live_hash != preview["cart_hash"]:
+                raise AppError("CART_CHANGED", "Your cart changed after the preview. Preview the order again.", status=409)
+            r = _check_cart(conn, profile, cart, lines, session, diet, declared=declared)
+            if preview["requires_high_value_ack"] and not confirm_high_value:
+                raise AppError(
+                    "HIGH_VALUE_ACK_REQUIRED",
+                    f"Total ₹{preview['total']} is above ₹{HIGH_VALUE_THRESHOLD}. Ask the user to confirm again, "
+                    "then call place_order with confirm_high_value=true.",
+                    status=409,
+                )
+
+            lat, lng = delivery_point(profile, r["city"])
+            order = conn.execute(
+                """
+                insert into orders (user_id, restaurant_id, confirmation_id, status, subtotal, delivery_fee, total,
+                                    eta_minutes, delivery_address, delivery_lat, delivery_lng, placed_at, updated_at)
+                values (%s, %s, %s, 'PLACED', %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                returning id
+                """,
+                (user_id, r["id"], cid, preview["subtotal"], preview["delivery_fee"], preview["total"],
+                 preview["eta_minutes"], profile.address_line, lat, lng, now, now),
+            ).fetchone()
+            assert order is not None
+            with conn.cursor() as cur:
+                cur.executemany(
+                    "insert into order_items (order_id, dish_id, dish_name, unit_price, quantity) values (%s, %s, %s, %s, %s)",
+                    [(order["id"], i["dish_id"], i["name"], i["unit_price"], i["quantity"]) for i in preview["items"]],
+                )
+            conn.execute("insert into order_events (order_id, status, at) values (%s, 'PLACED', %s)", (order["id"], now))
+            conn.execute("update order_previews set used_at = %s where id = %s", (now, cid))
+            conn.execute("delete from cart_items where cart_id = %s", (cart["id"],))
+            conn.execute(
+                "update carts set restaurant_id = null, session_allergens = '{}', updated_at = %s where id = %s",
+                (now, cart["id"]),
             )
-
-        lat, lng = delivery_point(profile, r["city"])
-        order = conn.execute(
-            """
-            insert into orders (user_id, restaurant_id, confirmation_id, status, subtotal, delivery_fee, total,
-                                eta_minutes, delivery_address, delivery_lat, delivery_lng, placed_at, updated_at)
-            values (%s, %s, %s, 'PLACED', %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            returning id
-            """,
-            (user_id, r["id"], cid, preview["subtotal"], preview["delivery_fee"], preview["total"],
-             preview["eta_minutes"], profile.address_line, lat, lng, now, now),
-        ).fetchone()
-        assert order is not None
-        with conn.cursor() as cur:
-            cur.executemany(
-                "insert into order_items (order_id, dish_id, dish_name, unit_price, quantity) values (%s, %s, %s, %s, %s)",
-                [(order["id"], i["dish_id"], i["name"], i["unit_price"], i["quantity"]) for i in preview["items"]],
-            )
-        conn.execute("insert into order_events (order_id, status, at) values (%s, 'PLACED', %s)", (order["id"], now))
-        conn.execute("update order_previews set used_at = %s where id = %s", (now, cid))
-        conn.execute("delete from cart_items where cart_id = %s", (cart["id"],))
-        conn.execute(
-            "update carts set restaurant_id = null, session_allergens = '{}', updated_at = %s where id = %s",
-            (now, cart["id"]),
-        )
+    except AppError as exc:
+        exc.commit = exc.commit or declared  # keep the allergens just declared
+        raise
     return get_order(conn, user_id, order["id"])
 
 

@@ -34,11 +34,11 @@ from app.mcp_server.schemas import (
     CartView,
     GetMenuIn,
     Menu,
-    NoInput,
     Order,
     OrderPreview,
     PlaceOrderIn,
     SearchParams,
+    SessionChecksIn,
     SearchResult,
     TrackOrderIn,
 )
@@ -82,12 +82,15 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     "view_cart": (
         "Show the user's current cart: items, subtotal, delivery fee, total, ETA, budget and whether the total "
-        "is over budget. Use it when the user asks what is in their cart or before previewing."
+        "is over budget. Use it when the user asks what is in their cart or before previewing. Pass "
+        "exclude_allergens / diet the user mentions in the chat: allergens are kept on the cart, and every "
+        "item that breaks them (or the profile) is flagged with blocked_reason."
     ),
     "preview_order": (
         "Prepare the order for confirmation. Re-checks the cart (restaurant open, every dish still safe) and "
         "returns confirmation_id, items, subtotal, delivery_fee, total, eta_minutes, expires_at (10 minutes) "
-        "and requires_high_value_ack. The delivery address always comes from the user's profile. Show this "
+        "and requires_high_value_ack. Pass exclude_allergens / diet the user mentioned in the chat: a cart "
+        "holding a dish that breaks them fails with ALLERGEN_CONFLICT / DIET_CONFLICT. The delivery address always comes from the user's profile. Show this "
         "preview to the user and wait for an explicit \"yes\" before calling place_order. Never place an "
         "order the user has not confirmed."
     ),
@@ -124,23 +127,24 @@ def _menu(conn: Connection[DictRow], user_id: UUID, args: GetMenuIn) -> Menu:
 def _add(conn: Connection[DictRow], user_id: UUID, args: AddToCartIn) -> CartView:
     """add_to_cart -> services.cart."""
     return cart.add_to_cart(
-        conn, user_id, args.dish_id, args.quantity, args.mode, args.replace_cart, args.exclude_allergens
+        conn, user_id, args.dish_id, args.quantity, args.mode, args.replace_cart, args.exclude_allergens, args.diet
     )
 
 
-def _view(conn: Connection[DictRow], user_id: UUID, _: NoInput) -> CartView:
+def _view(conn: Connection[DictRow], user_id: UUID, args: SessionChecksIn) -> CartView:
     """view_cart -> services.cart."""
-    return cart.view_cart(conn, user_id)
+    return cart.view_cart(conn, user_id, args.exclude_allergens, args.diet)
 
 
-def _preview(conn: Connection[DictRow], user_id: UUID, _: NoInput) -> OrderPreview:
+def _preview(conn: Connection[DictRow], user_id: UUID, args: SessionChecksIn) -> OrderPreview:
     """preview_order -> services.orders."""
-    return orders.preview_order(conn, user_id)
+    return orders.preview_order(conn, user_id, args.exclude_allergens, args.diet)
 
 
 def _place(conn: Connection[DictRow], user_id: UUID, args: PlaceOrderIn) -> Order:
     """place_order -> services.orders (all confirmation checks happen there)."""
-    return orders.place_order(conn, user_id, args.confirmation_id, args.confirm_high_value)
+    return orders.place_order(conn, user_id, args.confirmation_id, args.confirm_high_value,
+                              args.exclude_allergens, args.diet)
 
 
 def _track(conn: Connection[DictRow], user_id: UUID, args: TrackOrderIn) -> Order:
@@ -158,8 +162,8 @@ TOOLS: dict[str, tuple[type[BaseModel], type[BaseModel], Handler, bool]] = {
     "search_restaurants": (SearchParams, SearchResult, _search, True),
     "get_menu": (GetMenuIn, Menu, _menu, True),
     "add_to_cart": (AddToCartIn, CartView, _add, False),
-    "view_cart": (NoInput, CartView, _view, True),
-    "preview_order": (NoInput, OrderPreview, _preview, False),
+    "view_cart": (SessionChecksIn, CartView, _view, False),  # keeps declared allergens on the cart
+    "preview_order": (SessionChecksIn, OrderPreview, _preview, False),
     "place_order": (PlaceOrderIn, Order, _place, False),
     "track_order": (TrackOrderIn, Order, _track, False),  # writes catch-up status events, but idempotent
     "cancel_order": (CancelOrderIn, Order, _cancel, False),

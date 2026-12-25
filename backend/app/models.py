@@ -136,6 +136,11 @@ class SearchParams(BaseModel):
         description="Extra allergens to avoid that the user mentioned in this conversation (the profile's "
         "allergens are always applied anyway)",
     )
+    diet: Diet | None = Field(
+        None,
+        description="A diet the user stated in this conversation (e.g. they said they are jain now). It can "
+        "only make the profile's diet stricter, never looser",
+    )
     open_only: bool = Field(True, description="Only restaurants open right now")
     limit: int = Field(SEARCH_DEFAULT_LIMIT, ge=1, le=SEARCH_MAX_LIMIT, description="Maximum restaurants to return")
 
@@ -217,6 +222,34 @@ class AddToCartIn(BaseModel):
         description="Allergens the user mentioned in this conversation; kept on the cart and checked until "
         "the cart is cleared or ordered",
     )
+    diet: Diet | None = Field(
+        None,
+        description="A diet the user stated in this conversation (e.g. they said they are jain now). It can "
+        "only make the profile's diet stricter, never looser",
+    )
+
+    _split_commas = field_validator("exclude_allergens", mode="before")(split_allergen_list)
+
+
+class SessionChecksIn(BaseModel):
+    """view_cart / preview_order input: what the user said in this chat, checked against the cart.
+
+    exclude_allergens are kept on the cart (like add_to_cart); every item is checked against
+    profile + session allergens and the stricter of the profile and stated diet.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    exclude_allergens: list[str] = Field(
+        default_factory=list, max_length=20,
+        description="Allergens the user mentioned in this conversation; kept on the cart and checked until "
+        "the cart is cleared or ordered",
+    )
+    diet: Diet | None = Field(
+        None,
+        description="A diet the user stated in this conversation (e.g. they said they are jain now). It can "
+        "only make the profile's diet stricter, never looser",
+    )
 
     _split_commas = field_validator("exclude_allergens", mode="before")(split_allergen_list)
 
@@ -241,6 +274,10 @@ class CartItem(BaseModel):
     spice_level: int
     allergens: list[str]
     prep_minutes: int
+    blocked_reason: str | None = Field(
+        None, description="Set when this item breaks the user's diet or allergens (profile or this chat): "
+        "preview_order will refuse the cart until it is removed",
+    )
 
 
 class CartView(BaseModel):
@@ -256,6 +293,8 @@ class CartView(BaseModel):
     budget: int = Field(description="The user's budget from their profile, rupees")
     over_budget: bool = Field(description="True if total exceeds the budget (allowed, but tell the user)")
     session_allergens: list[str] = Field(description="Allergens declared this session, checked with the profile's")
+    applied_diet: Diet = Field("nonveg", description="The diet the items were checked against (profile, or stricter if stated)")
+    has_conflicts: bool = Field(False, description="True if any item has a blocked_reason")
 
 
 # ---------- orders ----------
@@ -308,6 +347,17 @@ class PlaceOrderIn(BaseModel):
         description="Must be true when the preview's requires_high_value_ack is true (total above Rs 2000), "
         "and only after the user has confirmed that amount again",
     )
+    exclude_allergens: list[str] = Field(
+        default_factory=list, max_length=20,
+        description="Allergens the user mentioned in this conversation; the cart is checked against them again",
+    )
+    diet: Diet | None = Field(
+        None,
+        description="A diet the user stated in this conversation (e.g. they said they are jain now). It can "
+        "only make the profile's diet stricter, never looser",
+    )
+
+    _split_commas = field_validator("exclude_allergens", mode="before")(split_allergen_list)
 
 
 class OrderEvent(BaseModel):

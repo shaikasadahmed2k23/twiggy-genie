@@ -20,7 +20,7 @@ from typing import Any, Literal
 
 from app.config import ALLERGEN_ALIASES, HIGH_VALUE_THRESHOLD, KNOWN_ALLERGENS
 from app.models import Diet
-from app.services.guardrails import diet_allows
+from app.services.guardrails import DIET_RANK, diet_allows, stricter_diet  # noqa: F401  (stricter_diet re-exported)
 
 Stage = Literal["idle", "previewed", "high_value_asked", "confirmed"]
 
@@ -146,21 +146,11 @@ _DIET_PATTERNS: tuple[tuple[Diet, re.Pattern[str]], ...] = (
     )),
     ("eggetarian", re.compile(r"\b(eggetarian|eggitarian)\b")),
 )
-_DIET_RANK: dict[Diet, int] = {"nonveg": 0, "eggetarian": 1, "veg": 2, "jain": 3}
-
-
 def mentioned_diet(text: str) -> Diet | None:
     """The strictest diet the user states in this message ("I'm vegetarian", "jain food"), if any."""
     low = text.lower()
     hits = [diet for diet, pattern in _DIET_PATTERNS if pattern.search(low)]
-    return max(hits, key=lambda d: _DIET_RANK[d]) if hits else None
-
-
-def stricter_diet(a: Diet | None, b: Diet | None) -> Diet | None:
-    """The stricter of two diets (None = nothing stated)."""
-    if a is None or b is None:
-        return a or b
-    return a if _DIET_RANK[a] >= _DIET_RANK[b] else b
+    return max(hits, key=lambda d: DIET_RANK[d]) if hits else None
 
 
 # ---------- state ----------
@@ -276,13 +266,30 @@ def gate_place_order(state: AgentState, args: dict[str, Any], user_text: str) ->
     return GateResult(args=args)
 
 
+SESSION_CHECK_TOOLS = frozenset({"search_restaurants", "add_to_cart", "view_cart", "preview_order", "place_order"})
+
+
+def inject_session(state: AgentState, name: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Add what the user said in this chat (allergens, diet) to a call that accepts it, whatever the
+    model sent: allergens are merged, the diet only ever gets stricter."""
+    if name not in SESSION_CHECK_TOOLS:
+        return args
+    out = dict(args)
+    raw = out.get("exclude_allergens") or []
+    sent = [a.strip() for a in (raw.split(",") if isinstance(raw, str) else raw) if isinstance(a, str) and a.strip()]
+    if state.session_allergens or sent:
+        out["exclude_allergens"] = sorted(set(sent) | set(state.session_allergens))
+    if state.session_diet:
+        sent_diet = out.get("diet") if out.get("diet") in DIET_RANK else None
+        out["diet"] = stricter_diet(state.session_diet, sent_diet)
+    return out
+
+
 def gate_tool_call(state: AgentState, name: str, args: dict[str, Any], user_text: str) -> GateResult:
     """Check (and adjust) one tool call before it is sent to MCP."""
+    args = inject_session(state, name, args)
     if name == "place_order":
         return gate_place_order(state, args, user_text)
-    if name in ("search_restaurants", "add_to_cart") and state.session_allergens:
-        merged = sorted(set(args.get("exclude_allergens") or []) | set(state.session_allergens))
-        args = {**args, "exclude_allergens": merged}
     if name == "add_to_cart" and state.session_diet and int(args.get("quantity", 1) or 0) > 0:
         facts = state.dishes.get(str(args.get("dish_id", "")))
         if facts is None:

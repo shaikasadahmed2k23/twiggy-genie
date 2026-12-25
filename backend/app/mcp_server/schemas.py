@@ -17,11 +17,12 @@ from app.models import (
     PlaceOrderIn,
     SearchParams,
     SearchResult,
+    SessionChecksIn,
 )
 
 __all__ = [
     "AddToCartIn", "CancelOrderIn", "CartView", "GetMenuIn", "Menu", "NoInput", "Order", "OrderPreview",
-    "PlaceOrderIn", "SearchParams", "SearchResult", "TrackOrderIn",
+    "PlaceOrderIn", "SearchParams", "SearchResult", "SessionChecksIn", "TrackOrderIn",
 ]
 
 

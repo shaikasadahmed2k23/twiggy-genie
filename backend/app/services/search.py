@@ -18,7 +18,7 @@ from app.config import MILD_MAX_SPICE, SEARCH_DISHES_PER_RESTAURANT, SPICY_MIN_S
 from app.errors import AppError
 from app.models import Dish, Menu, MenuDish, RestaurantInfo, SearchDish, SearchParams, SearchRestaurant, SearchResult
 from app.services.eta import eta_minutes, haversine_km
-from app.services.cart import avoid_set, session_allergens
+from app.services.cart import avoid_set, effective_diet, session_allergens
 from app.services.guardrails import dish_block
 from app.services.users import delivery_point, get_profile, normalize_allergens, normalize_city
 
@@ -109,6 +109,7 @@ def search_restaurants(conn: Connection[DictRow], user_id: UUID, params: SearchP
     profile = get_profile(conn, user_id)
     city = normalize_city(params.city) if params.city else profile.city
     avoid = avoid_set(profile.allergens, session_allergens(conn, user_id) + normalize_allergens(params.exclude_allergens))
+    diet = effective_diet(profile.diet, params.diet)
     intent = interpret_query(params.query, params.min_spice, params.max_spice)
 
     rows = conn.execute(
@@ -123,7 +124,7 @@ def search_restaurants(conn: Connection[DictRow], user_id: UUID, params: SearchP
     by_restaurant: dict[str, tuple[RestaurantInfo, float, list[tuple[int, SearchDish]]]] = {}
     for row in rows:
         dish = Dish(**{k: row[k] for k in Dish.model_fields})
-        if dish_block(profile.diet, avoid, dish) is not None:
+        if dish_block(diet, avoid, dish) is not None:
             continue
         score = match_score(intent.words, row["r_name"], row["r_cuisine"], dish.name)
         if intent.words and score == 0:
@@ -157,7 +158,7 @@ def search_restaurants(conn: Connection[DictRow], user_id: UUID, params: SearchP
     results.sort(key=lambda r: (-r.matched_words, -r.rating, r.eta_minutes, r.id))
     results = results[: params.limit]
     return SearchResult(
-        city=city, applied_diet=profile.diet, applied_allergens=avoid,
+        city=city, applied_diet=diet, applied_allergens=avoid,
         applied_min_spice=intent.min_spice, applied_max_spice=intent.max_spice, query_words=intent.words,
         count=len(results), restaurants=results,
     )

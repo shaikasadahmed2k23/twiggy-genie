@@ -35,7 +35,16 @@ from app.agent import store
 from app.agent.llm import LLM, Done, LLMError, LLMRequest, Msg, TextDelta, ToolCall, ToolSpec, Usage, default_llm, estimate_cost_usd
 from app.agent.mcp_client import McpTools, ToolOutcome, open_mcp
 from app.agent.prompt import AGENT_TOOL_DESCRIPTIONS, PROMPT_VERSION, SYSTEM_PROMPT
-from app.agent.safety import AgentState, finish_turn, gate_tool_call, session_block
+from app.agent.safety import (
+    SESSION_CHECK_TOOLS,
+    AgentState,
+    finish_turn,
+    gate_tool_call,
+    inject_session,
+    mentioned_allergens,
+    mentioned_diet,
+    session_block,
+)
 from app.config import (
     AGENT_HISTORY_TOOL_TURNS,
     AGENT_MAX_LLM_STEPS,
@@ -91,6 +100,8 @@ class _Turn:
     order: dict[str, Any] | None = None
     tool_calls: int = 0
     tokens_in_per_request: list[int] = field(default_factory=list)
+    declared: bool = False  # a call carrying the chat's allergens / diet reached the server
+    conflicts: dict[str, str] = field(default_factory=dict)  # cart item name -> why it is not allowed
 
 
 # ---------- results as the model sees them ----------
@@ -314,6 +325,55 @@ async def _tools(mcp: McpTools) -> list[ToolSpec]:
     return _tool_specs
 
 
+CONFLICT_CODES = ("ALLERGEN_CONFLICT", "DIET_CONFLICT")
+# Tools that keep exclude_allergens on the cart and check the cart's items (search only filters).
+DECLARING_TOOLS = SESSION_CHECK_TOOLS - {"search_restaurants"}
+_IN_CART = " in your cart: "
+
+
+def note_cart_conflict(turn: _Turn, outcome: ToolOutcome) -> None:
+    """Remember a cart item the server refused to preview or order ("X in your cart: contains peanut")."""
+    msg = outcome.error_message or ""
+    if outcome.error_code in CONFLICT_CODES and _IN_CART in msg:
+        name, reason = msg.split(_IN_CART, 1)
+        turn.conflicts[name.strip()] = reason.split(". Remove it first")[0].strip()
+
+
+def note_cart_items(turn: _Turn, cart: dict[str, Any]) -> None:
+    """Remember cart items flagged with a blocked_reason; drop ones that are gone."""
+    turn.conflicts = {i["name"]: i["blocked_reason"] for i in cart.get("items", []) if i.get("blocked_reason")}
+
+
+def conflict_note(turn: _Turn, reply: str) -> str:
+    """A sentence naming each conflicting cart item the reply did not already name, with an offer to
+    remove it ("" if there is nothing to add). Written in code so it never depends on the model."""
+    missing = [(n, why) for n, why in turn.conflicts.items() if n.lower() not in reply.lower()]
+    if not missing:
+        return ""
+    items = "; ".join(f"{n} ({why})" for n, why in missing)
+    them = "it" if len(missing) == 1 else "them"
+    return f"Heads up: your cart has something you can't have: {items}. I won't order {them}. Shall I remove {them}?"
+
+
+async def declare_session(mcp: McpTools, state: AgentState, turn: _Turn) -> AsyncIterator[AgentEvent]:
+    """Tell the server what the user said in this chat (one view_cart with exclude_allergens / diet)
+    when no tool call this turn carried it, so preview and place check it even if the model never
+    passes it. Shown as a normal receipt; the cart comes back with conflicting items flagged."""
+    args = inject_session(state, "view_cart", {})
+    yield AgentEvent("tool_start", {"name": "view_cart", "args": args})
+    started = perf_counter()
+    outcome = await mcp.call("view_cart", args)
+    yield AgentEvent("tool_end", {
+        "name": "view_cart", "ok": outcome.ok, "error_code": outcome.error_code,
+        "latency_ms": round((perf_counter() - started) * 1000), "summary": summarize("view_cart", outcome),
+        "blocked": False,
+    })
+    if outcome.ok:
+        turn.declared = True
+        note_cart_items(turn, outcome.data)
+        yield AgentEvent("cart", outcome.data)
+
+
 async def _run_call(mcp: McpTools, call: ToolCall, state: AgentState, user_text: str,
                     known: set[str], turn: _Turn) -> AsyncIterator[AgentEvent | Msg]:
     """Gate and run one tool call; yield its events, then the tool message for the model."""
@@ -331,7 +391,10 @@ async def _run_call(mcp: McpTools, call: ToolCall, state: AgentState, user_text:
         outcome = ToolOutcome(False, {}, gate.code, gate.message)
     else:
         outcome = await mcp.call(call.name, args)
+        if call.name in DECLARING_TOOLS and outcome.error_code != "INTERNAL_ERROR":
+            turn.declared = True
     if not outcome.ok:
+        note_cart_conflict(turn, outcome)
         outcome.data = {"error": {"code": outcome.error_code, "message": outcome.error_message}}
     latency_ms = round((perf_counter() - started) * 1000)
     summary = summarize(call.name, outcome)
@@ -345,7 +408,8 @@ async def _run_call(mcp: McpTools, call: ToolCall, state: AgentState, user_text:
             state.remember_dishes([d for r in data.get("restaurants", []) for d in r.get("dishes", [])])
         elif call.name == "get_menu":
             state.remember_dishes(data.get("dishes", []))
-        elif call.name == "add_to_cart":
+        elif call.name in ("add_to_cart", "view_cart"):
+            note_cart_items(turn, data)
             yield AgentEvent("cart", data)
         elif call.name == "preview_order":
             turn.preview = data
@@ -383,6 +447,7 @@ async def run_turn(user_id: UUID, conversation_id: str | None, user_text: str,
     state = AgentState.from_json(conv["agent_state"])
     current = state.turn
     state.note_user_message(text)
+    mentioned_now = bool(mentioned_allergens(text)) or mentioned_diet(text) is not None
     messages = history_messages(rows, current) + [Msg("user", text=text)]
     turn = _Turn()
     started = perf_counter()
@@ -442,6 +507,9 @@ async def run_turn(user_id: UUID, conversation_id: str | None, user_text: str,
                             messages.append(item)
                         else:
                             yield item
+            if mentioned_now and not turn.declared:
+                async for event in declare_session(mcp, state, turn):
+                    yield event
     except Exception as exc:  # noqa: BLE001  (classified below; never a traceback to the browser)
         llm_error = find_llm_error(exc)
         if llm_error is not None:  # every provider failed (each failure is already logged with details)
@@ -454,6 +522,11 @@ async def run_turn(user_id: UUID, conversation_id: str | None, user_text: str,
     if error is None and not reply.strip():
         final_text = reply = FALLBACK_REPLY
         yield AgentEvent("text_delta", {"text": FALLBACK_REPLY})
+    note = conflict_note(turn, reply) if error is None and turn.order is None else ""
+    if note:
+        reply = (reply.rstrip() + "\n\n" + note) if reply.strip() else note
+        final_text = (final_text.rstrip() + "\n\n" + note) if final_text.strip() else note
+        yield AgentEvent("text_delta", {"text": ("\n\n" if reply != note else "") + note})
     extended = finish_turn(state, text, turn.preview, turn.order, reply)
     if error is None and extended != reply:
         extra = extended[len(reply):]

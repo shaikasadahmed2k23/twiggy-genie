@@ -11,9 +11,9 @@ from psycopg.rows import DictRow
 from app import clock
 from app.config import DELIVERY_FEE, MAX_ITEM_QUANTITY
 from app.errors import AppError
-from app.models import CartItem, CartRestaurant, CartView, Dish
+from app.models import CartItem, CartRestaurant, CartView, Diet, Dish
 from app.services.eta import eta_minutes, haversine_km
-from app.services.guardrails import dish_block
+from app.services.guardrails import dish_block, stricter_diet
 from app.services.users import delivery_point, get_profile, normalize_allergens
 
 _DISH_SQL = """
@@ -52,6 +52,27 @@ def avoid_set(profile_allergens: list[str], session: list[str]) -> list[str]:
     return sorted(set(profile_allergens) | set(session))
 
 
+def effective_diet(profile_diet: Diet, stated: Diet | None) -> Diet:
+    """The diet to enforce: the profile's, or a stricter one the user stated in the chat."""
+    return stricter_diet(profile_diet, stated) or profile_diet
+
+
+def declare_session(conn: Connection[DictRow], cart: DictRow, exclude_allergens: list[str] | None) -> tuple[list[str], bool]:
+    """Merge allergens the user mentioned into the cart's session allergens (they only grow).
+    Returns the new session list and whether anything was added (then a rejection should still
+    commit, so the declaration is kept)."""
+    session = avoid_set(cart["session_allergens"], normalize_allergens(exclude_allergens or []))
+    declared = session != sorted(cart["session_allergens"])
+    if declared:
+        conn.execute("update carts set session_allergens = %s where id = %s", (session, cart["id"]))
+    return session, declared
+
+
+def line_dish(li: DictRow) -> Dish:
+    """A cart line as a Dish, for the guardrails."""
+    return Dish(id=li["dish_id"], **{k: li[k] for k in Dish.model_fields if k != "id"})
+
+
 def cart_lines(conn: Connection[DictRow], cart_id: UUID) -> list[DictRow]:
     """Cart items joined with their dishes, in a stable order."""
     return conn.execute(
@@ -66,19 +87,27 @@ def cart_lines(conn: Connection[DictRow], cart_id: UUID) -> list[DictRow]:
     ).fetchall()
 
 
-def view_cart(conn: Connection[DictRow], user_id: UUID) -> CartView:
-    """The caller's cart with subtotal, total and ETA."""
+def view_cart(
+    conn: Connection[DictRow], user_id: UUID, exclude_allergens: list[str] | None = None, diet: Diet | None = None
+) -> CartView:
+    """The caller's cart with subtotal, total and ETA. exclude_allergens are declared on the cart
+    first; every item is flagged (blocked_reason) if it breaks profile + session allergens or the
+    stricter of the profile and stated diet."""
     profile = get_profile(conn, user_id)
-    cart = cart_row(conn, user_id)
+    cart = cart_row(conn, user_id, lock=bool(exclude_allergens))
+    session, _ = declare_session(conn, cart, exclude_allergens)
+    applied = effective_diet(profile.diet, diet)
+    avoid = avoid_set(profile.allergens, session)
     lines = cart_lines(conn, cart["id"])
-    items = [
-        CartItem(
+    items = []
+    for li in lines:
+        block = dish_block(applied, avoid, line_dish(li))
+        items.append(CartItem(
             dish_id=li["dish_id"], name=li["name"], unit_price=li["price"], quantity=li["quantity"],
             line_total=li["price"] * li["quantity"], veg_type=li["veg_type"], spice_level=li["spice_level"],
             allergens=li["allergens"], prep_minutes=li["prep_minutes"],
-        )
-        for li in lines
-    ]
+            blocked_reason=block.message if block else None,
+        ))
     restaurant: CartRestaurant | None = None
     eta: int | None = None
     if items and cart["restaurant_id"]:
@@ -95,7 +124,8 @@ def view_cart(conn: Connection[DictRow], user_id: UUID) -> CartView:
     return CartView(
         restaurant=restaurant, items=items, item_count=sum(i.quantity for i in items), subtotal=subtotal,
         delivery_fee=fee, total=total, eta_minutes=eta, budget=profile.default_budget,
-        over_budget=total > profile.default_budget, session_allergens=sorted(cart["session_allergens"]),
+        over_budget=total > profile.default_budget, session_allergens=session, applied_diet=applied,
+        has_conflicts=any(i.blocked_reason for i in items),
     )
 
 
@@ -107,6 +137,7 @@ def add_to_cart(
     mode: Literal["add", "set"] = "add",
     replace_cart: bool = False,
     exclude_allergens: list[str] | None = None,
+    diet: Diet | None = None,
 ) -> CartView:
     """Add (or set the quantity of) a dish. mode="set", quantity=0 removes it.
 
@@ -123,10 +154,7 @@ def add_to_cart(
         raise AppError("VALIDATION_ERROR", "quantity must be at least 1 when adding", status=422)
 
     cart = cart_row(conn, user_id, lock=True)
-    session = avoid_set(cart["session_allergens"], normalize_allergens(exclude_allergens or []))
-    declared = session != sorted(cart["session_allergens"])
-    if declared:
-        conn.execute("update carts set session_allergens = %s where id = %s", (session, cart["id"]))
+    session, declared = declare_session(conn, cart, exclude_allergens)
     current = conn.execute(
         "select quantity from cart_items where cart_id = %s and dish_id = %s", (cart["id"], dish_id)
     ).fetchone()
@@ -135,11 +163,11 @@ def add_to_cart(
         if current is not None:
             conn.execute("delete from cart_items where cart_id = %s and dish_id = %s", (cart["id"], dish_id))
             _touch(conn, cart["id"])
-        return view_cart(conn, user_id)
+        return view_cart(conn, user_id, diet=diet)
 
     profile = get_profile(conn, user_id)
     dish = Dish(**{k: row[k] for k in Dish.model_fields})
-    block = dish_block(profile.diet, avoid_set(profile.allergens, session), dish)
+    block = dish_block(effective_diet(profile.diet, diet), avoid_set(profile.allergens, session), dish)
     if block is not None:
         # commit=declared on every rejection below: an allergen declared in this call is kept
         # even though the add itself is refused (nothing else has been written yet).
@@ -173,7 +201,7 @@ def add_to_cart(
         "update carts set restaurant_id = %s, updated_at = %s where id = %s",
         (dish.restaurant_id, clock.now(), cart["id"]),
     )
-    return view_cart(conn, user_id)
+    return view_cart(conn, user_id, diet=diet)
 
 
 def _touch(conn: Connection[DictRow], cart_id: UUID) -> None:

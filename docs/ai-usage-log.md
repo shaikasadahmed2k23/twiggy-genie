@@ -203,3 +203,31 @@ Frontend (`frontend/`, Next.js 16):
 - Playwright smoke tests with a mocked API.
 
 **I checked / changed:** _(fill in)_
+
+## Day 5 part 1: allergen said in chat was not enforced at preview
+
+**Failure found in manual testing -> what changed**
+
+- **Failure (production):**
+  - The user wrote "I'm allergic to peanuts. Add Peanut Chikki." Genie refused in text only, with no tool call. The agent remembered the allergy, but the server never learned it.
+  - Next, "ok preview my order" previewed the Peanut Chikki that was already in the cart, and offered "Yes, place it".
+  - Why: the agent only passed the chat's allergens to `search_restaurants` and `add_to_cart`. `preview_order` took no input at all.
+- **Server:**
+  - `view_cart`, `preview_order` and `place_order` (MCP and REST) now accept `exclude_allergens` and `diet`, like `add_to_cart` and `search_restaurants`.
+  - Allergens are merged into the cart's session allergens and kept, even when the call is refused.
+  - The stated diet can only make the profile diet stricter, never looser.
+  - A cart holding a conflicting item fails preview and place with ALLERGEN_CONFLICT / DIET_CONFLICT, naming the item.
+  - `view_cart` flags such items with `blocked_reason` and `has_conflicts`.
+  - Files: `app/services/cart.py` (`declare_session`, `effective_diet`), `app/services/orders.py` (`_check_cart`).
+- **Agent:**
+  - `safety.inject_session` adds the chat's allergens and diet to every call that accepts them, whatever the model sent.
+  - If no call this turn carried them to the cart, `genie.declare_session` makes one `view_cart` call with them.
+  - `genie.conflict_note` makes sure the reply names a conflicting cart item and offers to remove it. This is in code, not left to the model.
+- **Tests:** `tests/test_session_constraints.py` covers:
+  - the exact transcript, with a scripted LLM that never passes `exclude_allergens`;
+  - the same through raw MCP and through REST;
+  - the same for diet ("I'm jain now");
+  - a model that tries to loosen the diet.
+- **Known gap:** a stated diet is not stored on the server (no migration). The agent re-sends it on every call. Other MCP clients must pass `diet` themselves.
+
+**I checked / changed:** _(fill in)_

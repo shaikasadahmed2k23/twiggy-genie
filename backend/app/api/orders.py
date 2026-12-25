@@ -12,7 +12,7 @@ from fastapi.responses import StreamingResponse
 from app import config, db
 from app.api.sse import PING, SSE_HEADERS, sse
 from app.auth.deps import CurrentUser, DbConn, StreamUser
-from app.models import Order, OrderList, OrderPreview, PlaceOrderIn
+from app.models import Order, OrderList, OrderPreview, PlaceOrderIn, SessionChecksIn
 from app.services import orders
 
 TERMINAL_STATUSES = frozenset({"DELIVERED", "CANCELLED"})
@@ -21,15 +21,18 @@ router = APIRouter(prefix="/api/orders", tags=["orders"])
 
 
 @router.post("/preview")
-def preview(user: CurrentUser, conn: DbConn) -> OrderPreview:
-    """Validate the cart and return a confirmation_id (valid 10 minutes)."""
-    return orders.preview_order(conn, user.id)
+def preview(user: CurrentUser, conn: DbConn, body: SessionChecksIn | None = None) -> OrderPreview:
+    """Validate the cart and return a confirmation_id (valid 10 minutes). Optional body:
+    {"exclude_allergens": [...], "diet": "..."} from the chat, checked against the cart."""
+    body = body or SessionChecksIn()
+    return orders.preview_order(conn, user.id, body.exclude_allergens, body.diet)
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
 def place(body: PlaceOrderIn, user: CurrentUser, conn: DbConn) -> Order:
     """Place the previewed order. Needs confirm_high_value=true above ₹2,000."""
-    return orders.place_order(conn, user.id, body.confirmation_id, body.confirm_high_value)
+    return orders.place_order(conn, user.id, body.confirmation_id, body.confirm_high_value,
+                              body.exclude_allergens, body.diet)
 
 
 @router.get("")
