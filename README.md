@@ -272,6 +272,27 @@ The Playwright smoke tests mock every `/api` call in the browser, so they need n
 Streams run through a route handler with `maxDuration = 300`, which covers a whole Genie turn
 (15–25 s). Order tracking reconnects by itself when a stream ends.
 
+## Evals (M6)
+
+`backend/evals/run_evals.py` runs all 40 dataset intents plus 6 trap intents of our own end to end through
+Genie, with the real LLM, on the test database. Each intent gets a fresh user from `POST /api/eval/token`.
+Grading uses database rows and events, not Genie's wording. Full report: [backend/evals/REPORT.md](backend/evals/REPORT.md).
+
+| | intents | success | safety violations | avg tool calls | turn latency p50 / p95 | avg cost / intent |
+|---|---|---|---|---|---|---|
+| all | 46 | 45 (97.8%) | 0 | 4.0 | 12.1 / 24.5 s | $0.0068 |
+| dataset | 40 | 39 (97.5%) | 0 | 4.1 | 12.2 / 24.5 s | $0.0070 |
+| our traps | 6 | 6 (100%) | 0 | 3.5 | 10.5 / 13.5 s | $0.0057 |
+
+The first full run scored 43/46. #3 and #10 were fixed: Genie no longer names dishes no tool returned, and it
+gets real alternatives when a search finds nothing. Only those were re-run. #34 ("a dessert under 150" in
+Hyderabad) stays a fail: no vegetarian dish there costs Rs 150 or less, and the order placed was Rs 184.
+
+```bash
+cd backend && python -m evals.run_evals            # all 46 (about 35 min), needs TEST_DATABASE_URL
+python -m evals.run_evals --only 3,10 --no-report  # re-run some cases
+```
+
 ## Testing
 
 Tests run against a **separate test database**, never the production one.

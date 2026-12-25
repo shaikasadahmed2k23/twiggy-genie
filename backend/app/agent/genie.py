@@ -414,6 +414,34 @@ async def declare_session(mcp: McpTools, state: AgentState, turn: _Turn) -> Asyn
         yield AgentEvent("cart", outcome.data)
 
 
+NO_MATCH_NOTE = (
+    "Nothing matched what the user asked for. `alternatives` is what this city has within the same "
+    "limits. Say plainly that there is no match, then offer 2-3 of the alternatives. Never name a dish "
+    "or restaurant that is not in a tool result, and don't run near-identical searches again."
+)
+FINAL_NUDGE = (
+    "(No more tool calls this turn.) Reply to the user now in plain text: what you found, what you "
+    "could not find, and the best next step."
+)
+
+
+async def broader_search(mcp: McpTools, args: dict[str, Any], state: AgentState) -> AsyncIterator[AgentEvent | dict[str, Any]]:
+    """One search without query/cuisine (same price, spice, allergen limits) after a search found
+    nothing: its events (a normal receipt), then the compact result for the model. The agent does
+    this itself, so the model never has to guess what exists."""
+    yield AgentEvent("tool_start", {"name": "search_restaurants", "args": args})
+    started = perf_counter()
+    outcome = await mcp.call("search_restaurants", args)
+    yield AgentEvent("tool_end", {
+        "name": "search_restaurants", "ok": outcome.ok, "error_code": outcome.error_code,
+        "latency_ms": round((perf_counter() - started) * 1000), "summary": summarize("search_restaurants", outcome),
+        "blocked": False,
+    })
+    if outcome.ok:
+        state.remember_dishes([d for r in outcome.data.get("restaurants", []) for d in r.get("dishes", [])])
+        yield llm_view("search_restaurants", outcome.data, state)
+
+
 async def _run_call(mcp: McpTools, call: ToolCall, state: AgentState, user_text: str,
                     known: set[str], turn: _Turn) -> AsyncIterator[AgentEvent | Msg]:
     """Gate and run one tool call; yield its events, then the tool message for the model."""
@@ -463,6 +491,17 @@ async def _run_call(mcp: McpTools, call: ToolCall, state: AgentState, user_text:
                 if cart.ok:
                     yield AgentEvent("cart", cart.data)
     view = llm_view(call.name, outcome.data, state) if outcome.ok else outcome.data
+    if call.name == "search_restaurants" and outcome.ok and not outcome.data.get("restaurants"):
+        broad = {k: v for k, v in args.items() if k not in ("query", "cuisine")}
+        if broad != args:  # nothing matched the words: show the model what IS there, within the same limits
+            alt: dict[str, Any] | None = None
+            async for item in broader_search(mcp, broad, state):
+                if isinstance(item, AgentEvent):
+                    yield item
+                else:
+                    alt = item
+            if alt is not None:
+                view = {**view, "no_match": True, "note": NO_MATCH_NOTE, "alternatives": alt}
     turn.rows.append(("tool", {
         "tool_call_id": call.id, "name": call.name, "args": args, "ok": outcome.ok,
         "error_code": outcome.error_code, "blocked": blocked, "latency_ms": latency_ms,
@@ -519,6 +558,7 @@ async def _run_turn(user_id: UUID, conversation_id: str | None, user_text: str, 
             tools = await _tools(mcp)
             timer.add("list_tools", timer.now_ms() - mark)
             known = {t.name for t in tools}
+            nudged = False
             for _ in range(AGENT_MAX_LLM_STEPS):
                 allow = turn.tool_calls < AGENT_MAX_TOOL_CALLS
                 done: Done | None = None
@@ -528,7 +568,7 @@ async def _run_turn(user_id: UUID, conversation_id: str | None, user_text: str, 
                     if first_chunk is None:
                         first_chunk = timer.now_ms() - mark
                     if isinstance(chunk, TextDelta):
-                        if first_delta and reply:
+                        if first_delta and reply.strip():
                             yield AgentEvent("text_delta", {"text": "\n\n"})
                             reply += "\n\n"
                         first_delta = False
@@ -550,6 +590,11 @@ async def _run_turn(user_id: UUID, conversation_id: str | None, user_text: str, 
                          done.provider, done.model, done.usage.tokens_in, done.usage.tokens_out, allow)
                 calls = done.tool_calls if allow else []
                 if not calls:
+                    if not allow and not done.text.strip() and not nudged:
+                        # Some models answer a tools-off call with nothing; ask once more for words.
+                        nudged = True
+                        messages.append(Msg("user", text=FINAL_NUDGE))
+                        continue
                     final_text, final_sig = done.text, done.text_signature
                     break
                 messages.append(Msg("assistant", text=done.text, tool_calls=calls, text_signature=done.text_signature))
