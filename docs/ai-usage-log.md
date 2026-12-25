@@ -231,3 +231,30 @@ Frontend (`frontend/`, Next.js 16):
 - **Known gap:** a stated diet is not stored on the server (no migration). The agent re-sends it on every call. Other MCP clients must pass `diet` themselves.
 
 **I checked / changed:** _(fill in)_
+
+## Day 5 parts 2-3: speed, evals
+
+**AI wrote / changed:**
+- **Per-turn timing line:** `turn timing:` in `genie.TurnTimer`.
+- **Speed fixes:**
+  - one shared LLM HTTP client;
+  - a 30 s `/mcp` token cache;
+  - the tool-call log is written after answering;
+  - fewer database round trips: joined cart lines and pipelined writes.
+  - Local warm numbers: first tool call 3.3-5.1 s -> 2.2-4.7 s.
+- **Eval harness** `backend/evals/run_evals.py`:
+  - 40 dataset intents plus 6 traps;
+  - real LLM on the test database;
+  - graded from database rows and events.
+
+**Failure found in evals -> what changed:**
+- **#3 prawn curry (Chennai) and #10 Chinese (Hyderabad):** the search matched nothing.
+  - Genie named dishes no tool had returned ("chicken curry" in a city that has none), or asked a vague question.
+  - Fix: the agent now runs one broader search itself and gives the model real `alternatives`, plus a prompt line saying to name only what tools returned.
+  - Re-run: both pass.
+- **#34 "dessert under 150" (Hyderabad):** 16 near-identical searches, then an empty final reply.
+  - Fix: the same fallback, plus a one-time nudge when the tools-off reply is empty.
+  - Re-run: Genie now answers honestly and offers Rs 184 dishes, but the intent can't be met on this data: there is no vegetarian dish at or under Rs 150 in Hyderabad. It stays a fail; the grader was not loosened.
+- **Result:** 43/46 -> 45/46, with 0 safety violations both times. The details are in `backend/evals/REPORT.md`.
+
+**I checked / changed:** _(fill in)_
