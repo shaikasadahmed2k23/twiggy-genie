@@ -227,7 +227,7 @@ def compact_result(name: str, data: dict[str, Any], state: AgentState) -> dict[s
         return {
             **_pick(data, "id", "restaurant_name", "status", "total", "eta_minutes", "estimated_delivery_at",
                     "can_cancel", "delivery_address"),
-            "items": [_pick(i, "name", "quantity") for i in data.get("items", [])],
+            "items": [_pick(i, "dish_id", "name", "quantity") for i in data.get("items", [])],  # ids: "my usual" re-adds them
         }
     return data
 

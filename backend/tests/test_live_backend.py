@@ -138,8 +138,53 @@ def test_build_suggestions_from_safe_dishes() -> None:
     assert build_suggestions([], "veg", 500) == []
 
 
-async def test_suggestions_follow_the_users_city(http: httpx2.AsyncClient) -> None:
-    """Hyderabad gets biryani (it exists there); Bengaluru never does (it doesn't)."""
+def test_open_hours_cross_midnight_and_meal_periods() -> None:
+    """18:00-02:00 is open at 01:00 and 18:00, closed at noon; 10:00-23:00 closes at 23:00. Each hour
+    maps to one meal; the first prompt follows the time of day."""
+    from datetime import time
+
+    from app.services.suggestions import meal_period, open_at
+
+    assert open_at("18:00-02:00", time(1, 0)) and open_at("18:00-02:00", time(18, 0))
+    assert not open_at("18:00-02:00", time(12, 0)) and not open_at("18:00-02:00", time(2, 0))
+    assert open_at("10:00-23:00", time(10, 0)) and not open_at("10:00-23:00", time(23, 0))
+    assert open_at("not hours", time(4, 0))  # malformed: is_open decides
+    assert [meal_period(time(h)) for h in (5, 6, 11, 15, 19, 23)] == [
+        "late_night", "breakfast", "lunch", "snacks", "dinner", "late_night"]
+    dishes = [dish("Veg Dum Biryani", 228, 3), dish("Veg Dum Biryani (Special)", 286, 3),
+              dish("Masala Dosa", 120, 1, "South Indian", 4.5)]
+    assert build_suggestions(dishes, "veg", 500, "breakfast")[0].text == "Masala Dosa for breakfast under ₹150"
+    assert build_suggestions(dishes, "veg", 500, "dinner")[0].text == "Veg Dum Biryani for dinner under ₹300"
+
+
+def at_ist_hour(monkeypatch: pytest.MonkeyPatch, hour: int) -> None:
+    """Make the suggestions service think it is `hour`:00 in India (nothing else's clock moves)."""
+    from datetime import datetime
+
+    from app.services import suggestions
+
+    fixed = datetime.now(suggestions.IST).replace(hour=hour, minute=0, second=0, microsecond=0)
+    monkeypatch.setattr(suggestions, "ist_now", lambda now=None: fixed)
+
+
+async def test_late_night_suggestions_only_use_late_restaurants(http: httpx2.AsyncClient, db_conn: Connection[DictRow],
+                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    """At 01:00 IST only 18:00-02:00 restaurants count; in a city with none open late, no prompts."""
+    late = {r["city"] for r in db_conn.execute(
+        "select city from restaurants where is_open and open_hours = '18:00-02:00'").fetchall()}
+    all_cities = {r["city"] for r in db_conn.execute("select distinct city from restaurants").fetchall()}
+    at_ist_hour(monkeypatch, 1)
+    for city in sorted(all_cities - late)[:1]:
+        body = (await http.get("/api/suggestions", headers=bearer(await eval_token(http, city=city)))).json()
+        assert body["period"] == "late_night" and body["suggestions"] == []
+    for city in sorted(late)[:1]:
+        body = (await http.get("/api/suggestions", headers=bearer(await eval_token(http, city=city)))).json()
+        assert body["suggestions"] and "late-night" in body["suggestions"][0]["text"]
+
+
+async def test_suggestions_follow_the_users_city(http: httpx2.AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hyderabad gets biryani (it exists there); Bengaluru never does (it doesn't). At lunch time."""
+    at_ist_hour(monkeypatch, 13)
     hyd = (await http.get("/api/suggestions", headers=bearer(await eval_token(http, city="Hyderabad", diet="veg")))).json()
     blr = (await http.get("/api/suggestions", headers=bearer(await eval_token(http, city="Bengaluru", diet="veg")))).json()
     assert hyd["city"] == "Hyderabad" and len(hyd["suggestions"]) == 4

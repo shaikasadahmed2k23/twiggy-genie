@@ -177,7 +177,7 @@ def test_model_gets_compact_results() -> None:
              "events": [{"status": "PLACED", "at": "t"}] * 5, "eta_minutes": 30, "can_cancel": True,
              "delivery_address": "home", "placed_at": "t", "subtotal": 250, "delivery_fee": 0}
     seen = llm_view("place_order", order, state)
-    assert "events" not in seen and seen["items"] == [{"name": "Veg Biryani", "quantity": 1}] and seen["id"] == "o1"
+    assert "events" not in seen and seen["items"] == [{"dish_id": "D1", "name": "Veg Biryani", "quantity": 1}] and seen["id"] == "o1"
 
 
 def test_agent_tool_descriptions_cover_exactly_the_mcp_tools() -> None:

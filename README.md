@@ -272,6 +272,13 @@ The Playwright smoke tests mock every `/api` call in the browser, so they need n
 Streams run through a route handler with `maxDuration = 300`, which covers a whole Genie turn
 (15–25 s). Order tracking reconnects by itself when a stream ends.
 
+## Genie extras
+
+- **Hinglish:** Genie replies in the user's style (English, Hindi, or Hinglish such as "kuch spicy chahiye, 300 ke andar"). Consent words work in all three ("haan", "theek hai", "kar do").
+- **My usual:** "my usual", "same as last time" or "pichli baar wala" re-adds your latest order's items through `track_order` (no id = most recent) and `add_to_cart`, still allergen-checked, then previews. There is no extra tool.
+- **Voice input:** a mic button in the chat box (browser Web Speech API, `en-IN`). The text lands in the box for you to read and send. It's hidden where the browser has no speech recognition.
+- **Time-aware suggestions:** the empty-chat prompts use India time (breakfast, lunch, snacks, dinner, late night). They only use restaurants open right now by `open_hours`, including ranges past midnight such as 18:00-02:00.
+
 ## Evals (M6)
 
 `backend/evals/run_evals.py` runs all 40 dataset intents plus 6 trap intents of our own end to end through

@@ -2,12 +2,13 @@
 
 import { forwardRef, useEffect, useImperativeHandle, useRef, type KeyboardEvent } from "react";
 import { Button } from "./ui";
+import { VoiceInput } from "./VoiceInput";
 
 export interface ComposerHandle {
   focus: () => void;
 }
 
-/** Message box: Enter sends, Shift+Enter adds a new line. */
+/** Message box: Enter sends, Shift+Enter adds a new line; the mic (where supported) fills it by voice. */
 export const Composer = forwardRef<ComposerHandle, { value: string; onChange: (v: string) => void; onSend: () => void; busy: boolean }>(
   function Composer({ value, onChange, onSend, busy }, ref) {
     const area = useRef<HTMLTextAreaElement>(null);
@@ -38,7 +39,7 @@ export const Composer = forwardRef<ComposerHandle, { value: string; onChange: (v
           e.preventDefault();
           if (!busy && value.trim()) onSend();
         }}
-        className="flex items-end gap-2 rounded-lg border border-line-strong bg-paper p-2 focus-within:border-accent"
+        className="relative flex items-end gap-2 rounded-lg border border-line-strong bg-paper p-2 focus-within:border-accent"
       >
         <label htmlFor="message" className="sr-only">
           Message Genie
@@ -54,6 +55,7 @@ export const Composer = forwardRef<ComposerHandle, { value: string; onChange: (v
           placeholder="What are you in the mood for?"
           className="max-h-[180px] min-h-10 flex-1 resize-none bg-transparent px-2 py-2 text-[15px] leading-6 outline-none placeholder:text-muted/80 focus-visible:outline-none"
         />
+        <VoiceInput value={value} onChange={onChange} disabled={busy} />
         <Button type="submit" disabled={busy || !value.trim()} aria-label="Send message">
           Send
         </Button>
