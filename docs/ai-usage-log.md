@@ -278,3 +278,12 @@ Frontend (`frontend/`, Next.js 16):
 - Genie's compact view of `track_order` dropped dish ids, so it could not re-add a past order. It now keeps them, and `tests/test_usual_order.py` covers it.
 
 **I checked / changed:** _(fill in)_
+
+## Day 5 part 6: docs
+
+**AI wrote:**
+- **README:** what Twiggy is, the live and MCP links, setup, a feature status table and known limits.
+- **ARCHITECTURE.md:** the Vercel → Render → Supabase diagram, a safety-layers table and trade-offs.
+- **docs/SUMMARY.md** and **docs/walkthrough-notes.md:** answers that name the real files and functions.
+
+**I checked / changed:** _(fill in)_

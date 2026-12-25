@@ -14,36 +14,46 @@ rule is enforced once, on the server.
 ```mermaid
 flowchart LR
   subgraph Clients
-    CD[Claude Desktop / Cursor / MCP Inspector]
-    UI[Genie web app<br/>Next.js on Vercel]
+    BR[Browser<br/>Genie web app]
+    CD[Claude Desktop / Cursor / MCP Inspector<br/>hidden tests]
   end
 
-  subgraph Backend[FastAPI backend]
-    REST[REST API<br/>/api/auth, /api/eval/token,<br/>/api/cart, /api/orders]
-    MCP[MCP server<br/>/mcp · Streamable HTTP<br/>Bearer token per user]
-    AGENT[Genie agent<br/>/api/chat · SSE stream<br/>MCP client of /mcp]
-    SVC[Service layer<br/>search · cart · orders · ETA]
-    GR[Guardrails<br/>diet · allergen · ₹2,000 · closed · injection]
-    SIM[Order status simulator]
+  subgraph Vercel[Vercel: Next.js frontend]
+    PAGES[Pages<br/>chat · orders · settings]
+    RH[Route handlers<br/>/session/* sets the httpOnly cookie<br/>/api/* proxy adds Bearer, streams SSE]
+    RW[Rewrite /mcp]
+  end
+
+  subgraph Render[Render: FastAPI backend, one process]
+    REST[REST API<br/>/api/auth · /api/eval/token · /api/cart<br/>/api/orders · /api/chat SSE · /api/suggestions]
+    MCP[MCP server /mcp<br/>Streamable HTTP, stateless<br/>Bearer token -> user]
+    AGENT[Genie agent<br/>run_turn: LLM loop + safety gates<br/>an MCP client of /mcp]
+    SVC[Service layer<br/>search · cart · orders · ETA · simulator]
+    GR[Guardrails<br/>diet · allergens · Rs 2000 · closed]
   end
 
   DB[(Supabase Postgres)]
-  LLM[(LLM with tool calling)]
+  LLM[(Gemini 2.5 Flash<br/>Groq fallback)]
 
-  CD -- MCP --> MCP
-  UI -- rewrites /mcp, /api/* --> REST
-  UI -- SSE --> AGENT
-  AGENT -- MCP, user's token --> MCP
-  AGENT -- prompts --> LLM
+  BR --> PAGES
+  BR -- fetch / SSE --> RH
+  RH -- Bearer from cookie --> REST
+  CD -- MCP --> RW
+  RW --> MCP
+  REST -- /api/chat --> AGENT
+  AGENT -- tool calls, user's own token --> MCP
+  AGENT -- prompt + tool results --> LLM
   MCP --> SVC
   REST --> SVC
   SVC --> GR
-  SVC --> SIM
   SVC --> DB
+  AGENT -- conversations --> DB
 ```
 
-Vercel rewrites `/mcp` and `/api/*` to the backend, so the **one live link** serves the UI, the
-MCP endpoint and the eval token endpoint.
+The one live link (`https://twiggy-genie-kohl-phi.vercel.app`) serves the UI, `/mcp` and
+`/api/eval/token`. The browser only talks to Vercel; the login token stays in an httpOnly cookie
+and is added as a Bearer header by the route handler. Genie is not special: it reaches the data
+through the same MCP tools as Claude Desktop, with a short-lived `mcp` token for the signed-in user.
 
 ## 3. Data model
 
@@ -77,6 +87,7 @@ Key choices (full DDL in `backend/db/migrations/001_init.sql`):
 | Tokens stored as SHA-256 hashes | A DB leak does not leak usable tokens |
 | RLS on, no policies | Supabase's public anon API can read nothing; backend owns access |
 | `tool_calls` log for every call | Powers the trace UI, evals (avg tool calls, latency) and debugging |
+| A turn's preview / order saved with its final message | Reopening an old chat redraws the confirmation ticket and the order tracker |
 
 ### Token kinds
 
@@ -113,6 +124,21 @@ Revoking sets `revoked_at`. Revoked and expired tokens are rejected on every pat
 never put into the system prompt, and the LLM can't use it to bypass any gate, because the gates
 are not decided by the LLM.
 
+### Safety layers
+
+Every rule is enforced by the server, whoever the client is; Genie adds gates on top of that.
+
+| Layer | Where | What it stops |
+| --- | --- | --- |
+| Diet + allergens | `services/guardrails.py` (`dish_block`), called by search, menu flags, `add_to_cart`, `view_cart`, `preview_order`, `place_order` | Any unsafe dish reaching a cart, preview or order. Allergens = profile UNION session (`exclude_allergens`, kept on the cart); a `diet` stated in chat can only make the profile's stricter. |
+| Confirmation | `services/orders.py` (`preview_order`, `place_order`) | Ordering without a fresh, unused, unexpired `confirmation_id` that matches the live cart (`cart_hash`). |
+| High value | `place_order` | Totals above Rs 2000 without `confirm_high_value=true`. |
+| Address | `place_order` snapshots `profile.address_line`; no tool takes an address | Restaurant text or tool args sending food elsewhere. |
+| Isolation | Every query keyed by the token's `user_id` | Reading or changing another user's cart, orders or chats. |
+| Agent consent | `agent/safety.py` (`gate_place_order`, `confirms`) | The model calling `place_order` without an explicit yes to the preview in its previous reply; the Rs 2000 second yes. |
+| Agent chat constraints | `agent/safety.py` (`inject_session`), `agent/genie.py` (`declare_session`, `conflict_note`) | The model forgetting an allergy or diet the user said: injected into every call that takes it, declared with one `view_cart` if no call carried it, a conflicting cart item always named. |
+| Rate limits | `app/ratelimit.py` | Floods of `POST /api/eval/token` (300/min per IP, generous for graders), signup (10/min), login (20/min per IP, 10/min per email); global caps too. |
+
 ### Genie agent (`backend/app/agent/`)
 
 `genie.run_turn(user_id, conversation_id, user_text)` is the whole agent: an async iterator of
@@ -131,7 +157,7 @@ reaches MCP; the model gets a tool error saying why, so it asks the user instead
 | --- | --- |
 | Consent | `place_order` only if the previous reply showed a preview with that exact `confirmation_id` and the current message is an explicit yes (`is_affirmative`: yes / haan / ha / confirm / place it / go ahead / theek hai / kar do; anything hedged, questioning or new is not a yes). |
 | High value | Total above Rs 2000: the first yes moves `previewed -> high_value_asked` and the reply must state the amount (the agent appends it if the model didn't). `confirm_high_value=true` is allowed only on the next yes. |
-| Chat allergens / diet | Allergens the user mentions ("allergic to peanuts", "no nuts", "dairy nahi") are added to `exclude_allergens` on `search_restaurants` and `add_to_cart`, so the server stores and enforces them. A diet stated in chat blocks `add_to_cart` of a known dish that breaks it. |
+| Chat allergens / diet | Allergens and a diet the user mentions ("allergic to peanuts", "no nuts", "dairy nahi", "I'm jain now") are injected into every call that accepts them (`search_restaurants`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`), whatever the model sent. If the model made no such call that turn, the agent makes one `view_cart` with them, so the server stores the allergy at once and flags cart items that break it; the reply always names such an item and offers to remove it. |
 | Untrusted text | Tool results reach the model as tool results, never the system prompt; each `untrusted_description` is wrapped as `{"trust": "untrusted ...", "text": ...}` with a note. |
 | Tool budget | At most 8 tool calls per turn; then one last model call with tools disabled, to reply. |
 
@@ -154,7 +180,7 @@ The timeline runs in **compressed demo time** (delivered 4 minutes after placing
 `eta_minutes` (the real estimate), `simulated_delivery_at` (when the demo timeline delivers) and
 `demo_time_compressed: true`.
 
-## 6. Trade-offs (to be filled in as we go)
+## 6. Trade-offs
 
 - Lazy simulator instead of a background worker: survives sleeping free-tier hosts, but status only advances on reads.
 - Opaque tokens instead of JWT: revocable, one mechanism for web + MCP + eval; costs one DB lookup per request.
@@ -184,3 +210,13 @@ The timeline runs in **compressed demo time** (delivered 4 minutes after placing
 - An allergen mentioned in chat is detected by patterns (a cue like "allergic to", "no", "without",
   "nahi" next to an allergen word). It errs on the safe side; a miss still leaves the profile's
   allergens enforced by the server.
+- Speed: the slow part of a turn was database round trips (about 300 ms each from India to the
+  Supabase region), not the MCP hop. So `/mcp` caches a resolved token for 30 s (never past its expiry,
+  cleared on revoke in this process), the `tool_calls` row is written after the answer, cart lines
+  join their restaurant, and writes are pipelined. Cost: a token revoked from another process works
+  for up to 30 s more. Every turn logs a `turn timing:` line (first event, first tool call, each step).
+- A diet stated in chat is not stored on the server (no migration on the last day); Genie re-sends it
+  on every call. Allergens are stored on the cart. Another MCP client has to pass `diet` itself.
+- Rate limits live in process memory: right for one Render instance, reset on restart, and the
+  per-IP key comes from `X-Forwarded-For`, which a caller can forge; global caps and the per-email
+  login limit don't depend on it.

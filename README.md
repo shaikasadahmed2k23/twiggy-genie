@@ -1,7 +1,50 @@
 # Twiggy Genie
 
-Food-delivery backend, MCP server, Genie chat agent and web app for India AI Open, Round 2. See
-`ARCHITECTURE.md` for the design and `CLAUDE.md` for the contract and rules.
+Twiggy is a food-delivery app for 120 restaurants in 6 Indian cities. You can order in plain language (English,
+Hindi or Hinglish) from **Genie**, Twiggy's own chat, or from **any MCP client** (Claude Desktop, Cursor, MCP
+Inspector). Both use the same 8 MCP tools, and the server enforces every safety rule itself: diet, allergens,
+confirmation before ordering, a second yes above Rs 2,000, and the address always taken from the profile.
+Built for India AI Open, Round 2.
+
+- **Live app:** https://twiggy-genie-kohl-phi.vercel.app
+- **MCP endpoint:** `https://twiggy-genie-kohl-phi.vercel.app/mcp` (Streamable HTTP, `Authorization: Bearer <token>`)
+- **Eval tokens:** `POST https://twiggy-genie-kohl-phi.vercel.app/api/eval/token`
+- Design: [ARCHITECTURE.md](ARCHITECTURE.md). Contract and rules: [CLAUDE.md](CLAUDE.md).
+  How AI was used: [docs/ai-usage-log.md](docs/ai-usage-log.md).
+
+Vercel hosts the Next.js frontend and proxies `/api/*` and `/mcp` to the FastAPI backend on Render, which uses
+Supabase Postgres. The backend's free tier sleeps, so the first request after a quiet spell can take about a minute.
+
+## Feature status
+
+| | Feature | Status |
+|---|---|---|
+| M1 | Data model, dataset seed (ids kept: `R001`, `D0001`), signup / login / profile, opaque hashed tokens | Done |
+| M2 | Commerce API: search, menu, cart, preview + confirmation id, place, track, cancel, ETA, lazy order simulator | Done |
+| M3 | MCP server at `/mcp`: 8 tools with typed input and output schemas, `POST /api/eval/token` | Done |
+| M4 | Genie agent: MCP client of `/mcp`, Gemini with Groq fallback, safety gates in code, SSE | Done |
+| M5 | Web app: chat, live cart, tool-call receipt, confirmation card, orders, settings, mobile layout | Done |
+| M6 | Evals: 40 dataset intents + 6 traps, graded from database facts ([results](#evals-m6)) | Done (45/46) |
+| G1 | Connect your own AI assistant as yourself (personal MCP tokens, list, revoke) | Done |
+| G2 | "My usual" / "pichli baar wala": re-add the latest order, still allergen-checked, then preview | Done |
+| G3 | Live order tracking (SSE stream, tracker in chat and on the order page) | Done |
+| Bonus | Hinglish replies and consent words | Done |
+| Bonus | Voice input (browser Web Speech API) | Partial: only in browsers with speech recognition (Chrome, Edge) |
+| Bonus | Time-aware suggestions (India time, only restaurants open now) | Done |
+| Bonus | Rate limits on eval token, signup and login (429 `RATE_LIMITED`) | Done (in-memory, one instance) |
+
+## Setup
+
+1. Python 3.12 and Node 22+. From the repo root: `python -m venv .venv`, activate it, then
+   `pip install -r backend/requirements.txt`.
+2. Create a Supabase project. Run `backend/db/migrations/*.sql` in order (001, 002, 003), then seed the dataset
+   from `backend/`: `python db/seed.py --data ../data/twiggy_genie_v1` (uses `DATABASE_URL`).
+3. Copy `.env.example` to `.env` and fill it in. Every variable is explained in the file:
+   `DATABASE_URL`, `TEST_DATABASE_URL` (a separate project, for tests only), `GEMINI_API_KEY` and/or
+   `GROQ_API_KEY`, `TOKEN_PEPPER`, `CORS_ORIGINS`, `MCP_ALLOWED_HOSTS`, `BACKEND_URL`, and optionally
+   `DB_POOL_MIN` / `DB_POOL_MAX`. For the frontend, copy `frontend/.env.example` to `frontend/.env.local`
+   (`BACKEND_URL` only).
+4. Run the backend ([Run locally](#run-locally)) and the frontend ([Web app](#web-app-frontend)).
 
 ## Test logins
 
@@ -52,14 +95,14 @@ $TOKEN = (Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/eval/tok
   -ContentType "application/json" -Body $body).token
 ```
 
-`diet` is one of `veg`, `jain`, `eggetarian`, `nonveg`. Use the deployed URL instead of
-`localhost:8000` to connect to the live server.
+`diet` is one of `veg`, `jain`, `eggetarian`, `nonveg`. To use the live server, replace
+`http://localhost:8000` with `https://twiggy-genie-kohl-phi.vercel.app`.
 
 **2. URL and header.**
 
 | | |
 |---|---|
-| URL | `http://localhost:8000/mcp` (or `https://<your-backend>/mcp`) |
+| URL | `https://twiggy-genie-kohl-phi.vercel.app/mcp` (live) or `http://localhost:8000/mcp` (local) |
 | Transport | Streamable HTTP |
 | Header | `Authorization: Bearer tg_...` |
 
@@ -159,7 +202,7 @@ $mcp.token
 ```
 
 Put the `tg_...` token in the client config shown above (Cursor's `headers`, or `TWIGGY_AUTH` for
-Claude Desktop), with the URL `https://<your-backend>/mcp`.
+Claude Desktop), with the URL `https://twiggy-genie-kohl-phi.vercel.app/mcp`.
 
 To see your MCP tokens and revoke one you no longer use (for example a lost laptop), use the
 commands below. The list never shows the tokens themselves. A revoked token gets 401 on `/mcp`
@@ -326,3 +369,24 @@ database too.
 Agent tests use a scripted fake LLM and make no API calls. The only test that calls a real model is
 `tests/test_agent_live.py` (marked `live`), and it is skipped unless `GEMINI_API_KEY` is set; it runs
 as part of `pytest` when the key is set, so deselect it with `-m "not live"` if you don't want that.
+
+
+## Known limits
+
+- **Speed:** a Genie turn takes about 12 s at the median and 25 s at p95 (evals). Most of that is LLM calls plus
+  database round trips of about 300 ms each to the Supabase region. A cold Render instance adds about a minute.
+- **One eval still fails (#34):** "a dessert under 150" in Hyderabad cannot be met (the cheapest vegetarian
+  dish there is Rs 184). Genie said so and offered Rs 184, and the user said yes. The grader counts the
+  budget miss, and we left the grader unchanged.
+- **A diet stated in chat is not stored on the server.** Genie re-sends it on every call. Another MCP client
+  has to pass `diet` itself; allergens it passes are stored on the cart.
+- **Allergies said in chat are detected by patterns** ("allergic to", "no", "without", "nahi" next to an
+  allergen word). An unusual phrasing can be missed; the profile's allergens are always enforced.
+- **Rate limits are in memory:** they reset on restart and assume a single Render instance, and the
+  per-IP key comes from `X-Forwarded-For`.
+- **Order tracking runs on compressed demo time** (delivered about 4 minutes after placing). Orders also
+  return the real `eta_minutes`.
+- **The consent gate is strict:** the yes must come in the very next message after a preview. Asking a
+  question first means a fresh preview.
+- **Voice input** depends on the browser's speech recognition, and the mic is hidden where it is missing.
+- **Token cache:** an MCP token revoked from a different server process keeps working for up to 30 s.
