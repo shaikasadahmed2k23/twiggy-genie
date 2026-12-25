@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
-from psycopg import Connection
+from psycopg import Connection, Cursor
 from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 
@@ -66,13 +66,19 @@ def create_conversation(conn: Connection[DictRow], user_id: UUID, first_message:
     return row
 
 
-def load_messages(conn: Connection[DictRow], conversation_id: UUID) -> list[DictRow]:
-    """All messages of a conversation, oldest first (caller has already checked ownership)."""
+def messages_cursor(conn: Connection[DictRow], conversation_id: UUID) -> Cursor[DictRow]:
+    """The query for all messages of a conversation, oldest first, not yet fetched (so it can be
+    sent in a pipeline with other statements). The caller has already checked ownership."""
     return conn.execute(
         "select id, role, content, turn, created_at, tokens_in, tokens_out, cost_usd, latency_ms, "
         "llm_provider, llm_model from messages where conversation_id = %s order by id",
         (conversation_id,),
-    ).fetchall()
+    )
+
+
+def load_messages(conn: Connection[DictRow], conversation_id: UUID) -> list[DictRow]:
+    """All messages of a conversation, oldest first (caller has already checked ownership)."""
+    return messages_cursor(conn, conversation_id).fetchall()
 
 
 def add_message(conn: Connection[DictRow], conversation_id: UUID, role: str, content: dict[str, Any],

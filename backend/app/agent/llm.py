@@ -10,6 +10,7 @@ Messages are provider-neutral (`Msg`); each provider converts them and the MCP t
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -292,9 +293,33 @@ async def _sse_data(response: httpx2.Response) -> AsyncIterator[str]:
         yield "\n".join(buf)
 
 
-def _http_client() -> httpx2.AsyncClient:
-    """A fresh HTTP client for one provider call (overridable in tests)."""
-    return httpx2.AsyncClient(timeout=httpx2.Timeout(LLM_TIMEOUT_SECONDS, connect=10))
+_shared_clients: dict[int, httpx2.AsyncClient] = {}
+
+
+class _SharedClient:
+    """`async with` yields the process's keep-alive client for the running event loop and does not
+    close it: every LLM call reuses warm TLS connections instead of a new handshake per call."""
+
+    async def __aenter__(self) -> httpx2.AsyncClient:
+        """The client for this loop (created on first use)."""
+        key = id(asyncio.get_running_loop())
+        client = _shared_clients.get(key)
+        if client is None or client.is_closed:
+            client = httpx2.AsyncClient(
+                timeout=httpx2.Timeout(LLM_TIMEOUT_SECONDS, connect=10),
+                limits=httpx2.Limits(max_keepalive_connections=10, keepalive_expiry=120),
+            )
+            _shared_clients.clear()  # a client from another (finished) loop can't be reused
+            _shared_clients[key] = client
+        return client
+
+    async def __aexit__(self, *exc: object) -> None:
+        """Keep the client open for the next call."""
+
+
+def _http_client() -> Any:
+    """The shared HTTP client for one provider call, as an async context (tests pass their own)."""
+    return _SharedClient()
 
 
 # ---------- Gemini ----------
@@ -305,7 +330,7 @@ class GeminiLLM:
 
     provider = "gemini"
 
-    def __init__(self, api_key: str, model: str, client_factory: Callable[[], httpx2.AsyncClient] = _http_client) -> None:
+    def __init__(self, api_key: str, model: str, client_factory: Callable[[], Any] = _http_client) -> None:
         """Store the key (sent only as a header), the model id and the HTTP client factory."""
         self._key = api_key
         self.model = model
@@ -408,7 +433,7 @@ class GroqLLM:
 
     provider = "groq"
 
-    def __init__(self, api_key: str, model: str, client_factory: Callable[[], httpx2.AsyncClient] = _http_client) -> None:
+    def __init__(self, api_key: str, model: str, client_factory: Callable[[], Any] = _http_client) -> None:
         """Store the key (sent only as a header), the model id and the HTTP client factory."""
         self._key = api_key
         self.model = model

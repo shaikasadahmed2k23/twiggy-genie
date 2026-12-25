@@ -7,7 +7,7 @@ from uuid import UUID
 from psycopg import Connection
 from psycopg.rows import DictRow
 
-from app.auth.tokens import hash_token, issue_token
+from app.auth.tokens import forget_cached_tokens, hash_token, issue_token
 from app.config import MCP_TOKEN_TTL_HOURS
 from app.errors import AppError
 from app.models import McpTokenInfo, McpTokenIssued
@@ -54,3 +54,4 @@ def revoke_mcp_token(conn: Connection[DictRow], user_id: UUID, token_id: str) ->
     ).fetchone()
     if row is None:
         raise AppError("NOT_FOUND", "Token not found", status=404)
+    forget_cached_tokens()  # /mcp caches resolved tokens for a few seconds: stop this one now

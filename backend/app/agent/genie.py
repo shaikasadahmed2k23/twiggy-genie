@@ -88,6 +88,41 @@ class AgentEvent:
 
 
 @dataclass
+class TurnTimer:
+    """Where a turn's time goes (ms since the turn started), logged once per turn."""
+
+    started: float = field(default_factory=perf_counter)
+    parts: list[tuple[str, int]] = field(default_factory=list)
+    first_event_ms: int | None = None
+    first_tool_start_ms: int | None = None
+    first_text_ms: int | None = None
+
+    def now_ms(self) -> int:
+        """Milliseconds since the turn started."""
+        return round((perf_counter() - self.started) * 1000)
+
+    def add(self, label: str, ms: int) -> None:
+        """Record one step's duration."""
+        self.parts.append((label, ms))
+
+    def seen(self, event: AgentEvent) -> None:
+        """Note when the browser got its first event, first receipt and first text."""
+        now = self.now_ms()
+        if self.first_event_ms is None:
+            self.first_event_ms = now
+        if event.type == "tool_start" and self.first_tool_start_ms is None:
+            self.first_tool_start_ms = now
+        if event.type == "text_delta" and self.first_text_ms is None:
+            self.first_text_ms = now
+
+    def line(self) -> str:
+        """One log line: milestones, then each step."""
+        steps = " ".join(f"{k}={v}" for k, v in self.parts)
+        return (f"first_event={self.first_event_ms} first_tool_start={self.first_tool_start_ms} "
+                f"first_text={self.first_text_ms} total={self.now_ms()} | {steps}")
+
+
+@dataclass
 class _Turn:
     """Everything a turn accumulates before it is stored."""
 
@@ -282,16 +317,21 @@ def _start(user_id: UUID, conversation_id: str | None, text: str) -> tuple[DictR
             conv, created = store.conversation_for_user(conn, user_id, conversation_id), False
         else:
             conv, created = store.create_conversation(conn, user_id, text), True
-        rows = store.load_messages(conn, conv["id"])
         state = AgentState.from_json(conv["agent_state"])
-        store.add_message(conn, conv["id"], "user", {"text": text}, state.turn)
+        if created:  # nothing to load yet
+            store.add_message(conn, conv["id"], "user", {"text": text}, state.turn)
+            return conv, created, []
+        with conn.pipeline():  # history read and user message insert in one round trip
+            pending = store.messages_cursor(conn, conv["id"])
+            store.add_message(conn, conv["id"], "user", {"text": text}, state.turn)
+        rows = pending.fetchall()
     return conv, created, rows
 
 
 def _finish(conversation_id: UUID, turn: int, rows: list[tuple[str, dict[str, Any]]],
             final: dict[str, Any], usage: store.TurnUsage, state: dict[str, Any]) -> None:
     """Store the turn's tool steps, the final reply with usage, and the new agent state."""
-    with db.transaction() as conn:
+    with db.transaction() as conn, conn.pipeline():  # every write in one round trip
         for role, content in rows:
             store.add_message(conn, conversation_id, role, content, turn)
         store.add_message(conn, conversation_id, "assistant", final, turn, usage)
@@ -434,13 +474,28 @@ async def _run_call(mcp: McpTools, call: ToolCall, state: AgentState, user_text:
 async def run_turn(user_id: UUID, conversation_id: str | None, user_text: str,
                    *, llm: LLM | None = None) -> AsyncIterator[AgentEvent]:
     """Run one user turn and stream its events. Raises AppError (before any event) for an empty or
-    too long message or a conversation that is not the caller's; later failures are an error event."""
+    too long message or a conversation that is not the caller's; later failures are an error event.
+    Logs one timing line per turn (where the time went)."""
+    timer = TurnTimer()
+    try:
+        async for event in _run_turn(user_id, conversation_id, user_text, llm, timer):
+            timer.seen(event)
+            yield event
+    finally:
+        if timer.first_event_ms is not None:
+            log.info("turn timing: %s", timer.line())
+
+
+async def _run_turn(user_id: UUID, conversation_id: str | None, user_text: str, llm: LLM | None,
+                    timer: TurnTimer) -> AsyncIterator[AgentEvent]:
+    """run_turn's body."""
     text = (user_text or "").strip()
     if not text:
         raise AppError("VALIDATION_ERROR", "message: must not be empty", status=422)
     if len(text) > MAX_MESSAGE_CHARS:
         raise AppError("VALIDATION_ERROR", f"message: at most {MAX_MESSAGE_CHARS} characters", status=422)
     conv, created, rows = await anyio.to_thread.run_sync(_start, user_id, conversation_id, text)
+    timer.add("start_db", timer.now_ms())
     conv_id: UUID = conv["id"]
     yield AgentEvent("conversation", {"conversation_id": str(conv_id), "created": created, "title": conv["title"]})
 
@@ -455,14 +510,23 @@ async def run_turn(user_id: UUID, conversation_id: str | None, user_text: str,
     error: AgentEvent | None = None
     try:
         llm = llm or default_llm()
+        mark = timer.now_ms()
         async with open_mcp(user_id) as mcp:
+            timer.add("mcp_open", timer.now_ms() - mark)
+            for k, v in mcp.timings.items():
+                timer.add(k, v)
+            mark = timer.now_ms()
             tools = await _tools(mcp)
+            timer.add("list_tools", timer.now_ms() - mark)
             known = {t.name for t in tools}
             for _ in range(AGENT_MAX_LLM_STEPS):
                 allow = turn.tool_calls < AGENT_MAX_TOOL_CALLS
                 done: Done | None = None
                 first_delta = True
+                mark, first_chunk = timer.now_ms(), None
                 async for chunk in llm.stream(LLMRequest(SYSTEM_PROMPT, messages, tools, allow_tools=allow)):
+                    if first_chunk is None:
+                        first_chunk = timer.now_ms() - mark
                     if isinstance(chunk, TextDelta):
                         if first_delta and reply:
                             yield AgentEvent("text_delta", {"text": "\n\n"})
@@ -474,6 +538,8 @@ async def run_turn(user_id: UUID, conversation_id: str | None, user_text: str,
                         done = chunk
                 if done is None:
                     raise LLMError("model stream ended without a result")
+                timer.add(f"llm{len(turn.providers) + 1}", timer.now_ms() - mark)
+                timer.add(f"llm{len(turn.providers) + 1}_first_chunk", first_chunk or 0)
                 turn.usage.add(done.usage)
                 step_cost = estimate_cost_usd(done.model, done.usage)
                 turn.cost_usd = None if step_cost is None or turn.cost_usd is None else turn.cost_usd + step_cost
@@ -506,6 +572,8 @@ async def run_turn(user_id: UUID, conversation_id: str | None, user_text: str,
                         if isinstance(item, Msg):
                             messages.append(item)
                         else:
+                            if item.type == "tool_end":
+                                timer.add(f"tool:{call.name}", int(item.data["latency_ms"]))
                             yield item
             if mentioned_now and not turn.declared:
                 async for event in declare_session(mcp, state, turn):
@@ -543,7 +611,9 @@ async def run_turn(user_id: UUID, conversation_id: str | None, user_text: str,
     final = {"text": final_text, "text_signature": final_sig, "reply": reply, "prompt_version": PROMPT_VERSION}
     if error is not None:
         final["error"] = error.data["code"]
+    mark = timer.now_ms()
     await anyio.to_thread.run_sync(_finish, conv_id, current, turn.rows, final, usage, state.to_json())
+    timer.add("finish_db", timer.now_ms() - mark)
     if error is not None:
         yield error
         return

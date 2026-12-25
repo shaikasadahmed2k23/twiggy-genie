@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from typing import Any
 from uuid import UUID
 
 from psycopg import Connection
@@ -51,8 +52,8 @@ def _parse_uuid(value: str | UUID) -> UUID | None:
         return None
 
 
-def _check_cart(conn: Connection[DictRow], profile: Profile, cart: DictRow, lines: list[DictRow],
-                session: list[str], diet: Diet | None = None, *, declared: bool = False) -> DictRow:
+def _check_cart(profile: Profile, cart: DictRow, lines: list[DictRow],
+                session: list[str], diet: Diet | None = None, *, declared: bool = False) -> dict[str, Any]:
     """Re-validate a cart right now: not empty, restaurant open, every dish safe against profile
     UNION session allergens and the stricter of the profile and stated diet. Returns the restaurant.
     declared: allergens were declared in this call, so a rejection still commits them."""
@@ -61,10 +62,9 @@ def _check_cart(conn: Connection[DictRow], profile: Profile, cart: DictRow, line
     applied = effective_diet(profile.diet, diet)
     if not lines or restaurant_id is None:
         raise AppError("CART_EMPTY", "Your cart is empty", status=409, commit=declared)
-    r = conn.execute(
-        "select id, name, is_open, city, lat, lng from restaurants where id = %s", (restaurant_id,)
-    ).fetchone()
-    assert r is not None
+    first = lines[0]  # every line joins its restaurant (one restaurant per cart)
+    r = {"id": first["restaurant_id"], "name": first["r_name"], "is_open": first["r_is_open"],
+         "city": first["r_city"], "lat": first["r_lat"], "lng": first["r_lng"]}
     for li in lines:
         # Profile or chat may have changed since the dish was added: check again, every time.
         block = dish_block(applied, avoid, line_dish(li))
@@ -84,7 +84,7 @@ def preview_order(conn: Connection[DictRow], user_id: UUID, exclude_allergens: l
     cart = cart_row(conn, user_id, lock=True)
     session, declared = declare_session(conn, cart, exclude_allergens)
     lines = cart_lines(conn, cart["id"])
-    r = _check_cart(conn, profile, cart, lines, session, diet, declared=declared)
+    r = _check_cart(profile, cart, lines, session, diet, declared=declared)
 
     items = [
         OrderLine(dish_id=li["dish_id"], name=li["name"], unit_price=li["price"], quantity=li["quantity"],
@@ -136,7 +136,8 @@ def place_order(
     if cid is None:
         raise AppError("CONFIRMATION_INVALID", "That confirmation id is not valid. Call preview_order first.", status=400)
     # Declared before (outside) the order's own transaction, so a rejection below keeps it.
-    session, declared = declare_session(conn, cart_row(conn, user_id, lock=True), exclude_allergens)
+    cart = cart_row(conn, user_id, lock=True)
+    session, declared = declare_session(conn, cart, exclude_allergens)
 
     try:
         with conn.transaction():
@@ -152,12 +153,11 @@ def place_order(
                 raise AppError("CONFIRMATION_EXPIRED", "That confirmation expired. Preview the order again.", status=409)
 
             profile = get_profile(conn, user_id)
-            cart = cart_row(conn, user_id, lock=True)
             lines = cart_lines(conn, cart["id"])
             live_hash = cart_hash(cart["restaurant_id"], [(li["dish_id"], li["quantity"]) for li in lines])
             if live_hash != preview["cart_hash"]:
                 raise AppError("CART_CHANGED", "Your cart changed after the preview. Preview the order again.", status=409)
-            r = _check_cart(conn, profile, cart, lines, session, diet, declared=declared)
+            r = _check_cart(profile, cart, lines, session, diet, declared=declared)
             if preview["requires_high_value_ack"] and not confirm_high_value:
                 raise AppError(
                     "HIGH_VALUE_ACK_REQUIRED",

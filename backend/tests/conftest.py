@@ -264,6 +264,19 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
+@pytest.fixture(autouse=True)
+def _inline_tool_logs_and_no_token_cache(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Tests share one rolled-back connection, so the MCP call log is written inline (not from a
+    background task); and the /mcp token cache starts empty (each test is its own world)."""
+    from app.auth import tokens
+    from app.mcp_server import tools
+
+    monkeypatch.setattr(tools, "LOG_IN_BACKGROUND", False)
+    tokens.forget_cached_tokens()
+    yield
+    tokens.forget_cached_tokens()
+
+
 @pytest.fixture
 async def http(db_conn: Connection[DictRow], monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[httpx2.AsyncClient]:
     """An HTTP client into the app with a running MCP session manager; REST and MCP share db_conn."""

@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from time import perf_counter
 from typing import Any
 from uuid import UUID
 
@@ -105,9 +106,10 @@ async def mcp_http_client(token: str) -> tuple[httpx2.AsyncClient, str]:
 class McpTools:
     """One MCP session for one turn: list the tools, call them."""
 
-    def __init__(self, session: ClientSession) -> None:
-        """Wrap an initialized SDK session."""
+    def __init__(self, session: ClientSession, timings: dict[str, int] | None = None) -> None:
+        """Wrap an initialized SDK session (timings: how long getting it took, ms, for the turn log)."""
         self._session = session
+        self.timings = timings or {}
 
     async def list_tools(self) -> list[ToolSpec]:
         """The server's tools with their input schemas, as offered to the LLM."""
@@ -152,7 +154,9 @@ class _AuthWatch:
 
 async def _connect(user_id: UUID, stack: AsyncExitStack, watch: _AuthWatch) -> McpTools:
     """Open and initialize one MCP session on `stack` (closed by the caller)."""
+    t0 = perf_counter()
     token = await agent_token(user_id)
+    t1 = perf_counter()
     client, url = await mcp_http_client(token)
     hooks = client.event_hooks
     client.event_hooks = {**hooks, "response": [*hooks.get("response", []), watch]}
@@ -162,7 +166,8 @@ async def _connect(user_id: UUID, stack: AsyncExitStack, watch: _AuthWatch) -> M
     )
     session = await stack.enter_async_context(ClientSession(read, write))
     await session.initialize()
-    return McpTools(session)
+    t2 = perf_counter()
+    return McpTools(session, {"mcp_token": round((t1 - t0) * 1000), "mcp_connect_init": round((t2 - t1) * 1000)})
 
 
 @asynccontextmanager

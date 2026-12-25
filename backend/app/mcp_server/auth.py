@@ -12,7 +12,8 @@ import anyio
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app import db
-from app.auth.tokens import AuthUser, TokenKind, resolve_token
+from app.auth.tokens import AuthUser, TokenKind, cached_user, remember_user, resolve_token
+from app.config import MCP_AUTH_CACHE_SECONDS
 from app.errors import AppError, error_body
 
 # Token kinds accepted on /mcp. Eval tokens (POST /api/eval/token) are the hidden-test contract.
@@ -81,7 +82,11 @@ class McpAuthMiddleware:
         if token is None:
             await _unauthorized(send, "Missing bearer token. Get one from POST /api/eval/token.")
             return
-        user = await anyio.to_thread.run_sync(_resolve, token)
+        user = cached_user(token)
+        if user is None:
+            user = await anyio.to_thread.run_sync(_resolve, token)
+            if user is not None:
+                remember_user(token, user, MCP_AUTH_CACHE_SECONDS)
         if user is None:
             await _unauthorized(send, "Invalid or expired token")
             return

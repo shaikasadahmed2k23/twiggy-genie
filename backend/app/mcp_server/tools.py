@@ -6,6 +6,7 @@ live in app.services; nothing here decides anything.
 """
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import logging
@@ -204,6 +205,31 @@ def _log_call(user_id: UUID | None, tool: str, args: dict[str, Any], error_code:
         )
 
 
+# Write the tool_calls row after answering instead of before (saves a DB transaction per call on
+# the response path). Tests turn it off: they share one rolled-back connection across threads.
+LOG_IN_BACKGROUND = True
+_log_tasks: set[asyncio.Task[None]] = set()
+
+
+async def _write_log(user_id: UUID | None, name: str, args: dict[str, Any], error_code: str | None,
+                     latency_ms: int) -> None:
+    """Insert the tool_calls row; a logging failure never breaks the tool (only logged)."""
+    try:
+        await anyio.to_thread.run_sync(_log_call, user_id, name, args, error_code, latency_ms)
+    except Exception:  # noqa: BLE001
+        log.warning("could not log tool call %s", name, exc_info=True)
+
+
+async def _log(user_id: UUID | None, name: str, args: dict[str, Any], error_code: str | None, latency_ms: int) -> None:
+    """Log one call: in a background task (kept referenced until done), or inline."""
+    if not LOG_IN_BACKGROUND:
+        await _write_log(user_id, name, args, error_code, latency_ms)
+        return
+    task = asyncio.get_running_loop().create_task(_write_log(user_id, name, args, error_code, latency_ms))
+    _log_tasks.add(task)
+    task.add_done_callback(_log_tasks.discard)
+
+
 async def call_tool(name: str, raw_args: dict[str, Any]) -> CallToolResult:
     """Validate, run the service, map errors to isError results, and log the call. Never raises."""
     input_model, _, handler, _ = TOOLS[name]
@@ -232,10 +258,7 @@ async def call_tool(name: str, raw_args: dict[str, Any]) -> CallToolResult:
         error_code = "INTERNAL_ERROR"
         result = _error_result(error_code, "Something went wrong on our side. Please try again.")
     latency_ms = round((perf_counter() - started) * 1000)
-    try:
-        await anyio.to_thread.run_sync(_log_call, user_id, name, raw_args, error_code, latency_ms)
-    except Exception:  # a logging failure must never break the tool
-        log.warning("could not log tool call %s", name, exc_info=True)
+    await _log(user_id, name, raw_args, error_code, latency_ms)
     return result
 
 

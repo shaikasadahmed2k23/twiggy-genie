@@ -36,6 +36,9 @@ GEMINI_THINKING: dict[str, dict[str, object]] = {
 AGENT_MAX_TOOL_CALLS = 8          # per turn; then the agent must stop and reply
 AGENT_MAX_LLM_STEPS = 12          # per turn, a backstop against a model that loops without tool calls
 AGENT_MCP_TOKEN_TTL_HOURS = 1     # Genie's own server-side mcp token for the user (never sent to the browser)
+# /mcp remembers a resolved bearer token this long (saves a DB round trip per MCP request). Revoking
+# clears it; a token is never kept past its own expiry. 0 turns the cache off.
+MCP_AUTH_CACHE_SECONDS = 30
 AGENT_HISTORY_TOOL_TURNS = 2      # earlier turns whose tool calls/results are replayed to the LLM in full
 AGENT_TOOL_RESULT_MAX_CHARS = 12_000  # a tool result passed to the LLM / stored is cut to this
 # USD per 1M tokens (input, output), paid tier, text. Output includes thinking tokens.
@@ -117,7 +120,7 @@ class Settings(BaseSettings):
     groq_api_key: SecretStr | None = None
     gemini_model: str = DEFAULT_GEMINI_MODEL
     groq_model: str = DEFAULT_GROQ_MODEL
-    db_pool_min: int = 1
+    db_pool_min: int = 3  # warm connections: a turn uses a few at once (auth, tool, call log)
     db_pool_max: int = 10
 
     @field_validator("token_pepper")

@@ -147,3 +147,22 @@ def test_health(client: TestClient) -> None:
     """/health answers 200 even without a pool (db reported as down)."""
     r = client.get("/health")
     assert r.status_code == 200 and r.json()["status"] == "ok"
+
+
+def test_mcp_token_cache_never_outlives_the_token_and_clears_on_revoke() -> None:
+    """The /mcp auth cache keeps a token at most its TTL and never past its own expiry; a revoke
+    (forget_cached_tokens) empties it."""
+    from datetime import UTC, datetime, timedelta
+    from uuid import uuid4
+
+    from app.auth.tokens import AuthUser, cached_user, forget_cached_tokens, remember_user
+
+    live = AuthUser(id=uuid4(), email=None, is_eval_user=True, token_expires_at=datetime.now(UTC) + timedelta(hours=1))
+    expired = AuthUser(id=uuid4(), email=None, is_eval_user=True, token_expires_at=datetime.now(UTC) - timedelta(seconds=1))
+    remember_user("tg_live", live, 30)
+    remember_user("tg_expired", expired, 30)
+    remember_user("tg_off", live, 0)
+    assert cached_user("tg_live") == live
+    assert cached_user("tg_expired") is None and cached_user("tg_off") is None
+    forget_cached_tokens()
+    assert cached_user("tg_live") is None

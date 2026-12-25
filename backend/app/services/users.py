@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
-from psycopg import Connection, sql
+from psycopg import Connection, Cursor, sql
 from psycopg.rows import DictRow
 
 from app.auth.passwords import hash_password, verify_password
@@ -167,7 +167,16 @@ _PROFILE_COLUMNS = ("diet", "allergens", "city", "address_line", "lat", "lng", "
 
 def get_profile(conn: Connection[DictRow], user_id: UUID) -> Profile:
     """Return the profile of user_id (the authenticated caller, never a client-supplied id)."""
-    row = conn.execute(_PROFILE_SQL, (user_id,)).fetchone()
+    return profile_from_row(conn.execute(_PROFILE_SQL, (user_id,)).fetchone())
+
+
+def profile_cursor(conn: Connection[DictRow], user_id: UUID) -> Cursor[DictRow]:
+    """The profile query, not yet fetched (to send it in a pipeline with others)."""
+    return conn.execute(_PROFILE_SQL, (user_id,))
+
+
+def profile_from_row(row: DictRow | None) -> Profile:
+    """A fetched profile row as a Profile, or NOT_FOUND."""
     if row is None:
         raise AppError("NOT_FOUND", "Profile not found", status=404)
     return Profile(**row)

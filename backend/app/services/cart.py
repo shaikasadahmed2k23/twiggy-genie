@@ -11,7 +11,7 @@ from psycopg.rows import DictRow
 from app import clock
 from app.config import DELIVERY_FEE, MAX_ITEM_QUANTITY
 from app.errors import AppError
-from app.models import CartItem, CartRestaurant, CartView, Diet, Dish
+from app.models import CartItem, CartRestaurant, CartView, Diet, Dish, Profile
 from app.services.eta import eta_minutes, haversine_km
 from app.services.guardrails import dish_block, stricter_diet
 from app.services.users import delivery_point, get_profile, normalize_allergens
@@ -31,12 +31,13 @@ def cart_hash(restaurant_id: str | None, lines: list[tuple[str, int]]) -> str:
 
 
 def cart_row(conn: Connection[DictRow], user_id: UUID, *, lock: bool = False) -> DictRow:
-    """The user's cart row (created on first use); `lock` takes a row lock for writes."""
-    conn.execute("insert into carts (user_id) values (%s) on conflict (user_id) do nothing", (user_id,))
-    row = conn.execute(
-        "select id, restaurant_id, session_allergens from carts where user_id = %s" + (" for update" if lock else ""),
-        (user_id,),
-    ).fetchone()
+    """The user's cart row (created on first use); `lock` takes a row lock for writes.
+    One round trip once the cart exists (the usual case)."""
+    select = "select id, restaurant_id, session_allergens from carts where user_id = %s" + (" for update" if lock else "")
+    row = conn.execute(select, (user_id,)).fetchone()
+    if row is None:
+        conn.execute("insert into carts (user_id) values (%s) on conflict (user_id) do nothing", (user_id,))
+        row = conn.execute(select, (user_id,)).fetchone()
     assert row is not None
     return row
 
@@ -74,12 +75,14 @@ def line_dish(li: DictRow) -> Dish:
 
 
 def cart_lines(conn: Connection[DictRow], cart_id: UUID) -> list[DictRow]:
-    """Cart items joined with their dishes, in a stable order."""
+    """Cart items joined with their dishes and restaurant (r_* columns; one restaurant per cart), in
+    a stable order."""
     return conn.execute(
         """
         select ci.dish_id, ci.quantity, d.name, d.price, d.veg_type, d.jain_friendly, d.spice_level,
-               d.allergens, d.prep_minutes, d.rating, d.restaurant_id
-        from cart_items ci join dishes d on d.id = ci.dish_id
+               d.allergens, d.prep_minutes, d.rating, d.restaurant_id,
+               r.name as r_name, r.is_open as r_is_open, r.city as r_city, r.lat as r_lat, r.lng as r_lng
+        from cart_items ci join dishes d on d.id = ci.dish_id join restaurants r on r.id = d.restaurant_id
         where ci.cart_id = %s
         order by ci.dish_id
         """,
@@ -96,9 +99,13 @@ def view_cart(
     profile = get_profile(conn, user_id)
     cart = cart_row(conn, user_id, lock=bool(exclude_allergens))
     session, _ = declare_session(conn, cart, exclude_allergens)
+    return build_view(profile, cart_lines(conn, cart["id"]), session, diet)
+
+
+def build_view(profile: Profile, lines: list[DictRow], session: list[str], diet: Diet | None) -> CartView:
+    """A CartView from already-loaded cart lines (no queries)."""
     applied = effective_diet(profile.diet, diet)
     avoid = avoid_set(profile.allergens, session)
-    lines = cart_lines(conn, cart["id"])
     items = []
     for li in lines:
         block = dish_block(applied, avoid, line_dish(li))
@@ -110,14 +117,11 @@ def view_cart(
         ))
     restaurant: CartRestaurant | None = None
     eta: int | None = None
-    if items and cart["restaurant_id"]:
-        r = conn.execute(
-            "select id, name, is_open, city, lat, lng from restaurants where id = %s", (cart["restaurant_id"],)
-        ).fetchone()
-        assert r is not None
-        restaurant = CartRestaurant(id=r["id"], name=r["name"], is_open=r["is_open"])
-        lat, lng = delivery_point(profile, r["city"])
-        eta = eta_minutes(haversine_km(r["lat"], r["lng"], lat, lng), max(i.prep_minutes for i in items))
+    if lines:
+        r = lines[0]
+        restaurant = CartRestaurant(id=r["restaurant_id"], name=r["r_name"], is_open=r["r_is_open"])
+        lat, lng = delivery_point(profile, r["r_city"])
+        eta = eta_minutes(haversine_km(r["r_lat"], r["r_lng"], lat, lng), max(i.prep_minutes for i in items))
     subtotal = sum(i.line_total for i in items)
     fee = DELIVERY_FEE if items else 0
     total = subtotal + fee
@@ -155,17 +159,18 @@ def add_to_cart(
 
     cart = cart_row(conn, user_id, lock=True)
     session, declared = declare_session(conn, cart, exclude_allergens)
-    current = conn.execute(
-        "select quantity from cart_items where cart_id = %s and dish_id = %s", (cart["id"], dish_id)
-    ).fetchone()
+    profile = get_profile(conn, user_id)
+    lines = cart_lines(conn, cart["id"])
+    current = next((li for li in lines if li["dish_id"] == dish_id), None)
 
     if mode == "set" and quantity == 0:
-        if current is not None:
+        if current is None:
+            return build_view(profile, lines, session, diet)
+        with conn.pipeline():  # both writes in one round trip
             conn.execute("delete from cart_items where cart_id = %s and dish_id = %s", (cart["id"], dish_id))
             _touch(conn, cart["id"])
-        return view_cart(conn, user_id, diet=diet)
+        return build_view(profile, [li for li in lines if li["dish_id"] != dish_id], session, diet)
 
-    profile = get_profile(conn, user_id)
     dish = Dish(**{k: row[k] for k in Dish.model_fields})
     block = dish_block(effective_diet(profile.diet, diet), avoid_set(profile.allergens, session), dish)
     if block is not None:
@@ -175,8 +180,7 @@ def add_to_cart(
     if not row["r_is_open"]:
         raise AppError("RESTAURANT_CLOSED", f"{row['r_name']} is closed right now", status=409, commit=declared)
 
-    has_items = conn.execute("select 1 from cart_items where cart_id = %s limit 1", (cart["id"],)).fetchone()
-    replacing = bool(has_items) and cart["restaurant_id"] not in (None, dish.restaurant_id)
+    replacing = bool(lines) and cart["restaurant_id"] not in (None, dish.restaurant_id)
     if replacing and not replace_cart:
         raise AppError(
             "CART_DIFFERENT_RESTAURANT",
@@ -188,20 +192,21 @@ def add_to_cart(
     new_qty = quantity + (current["quantity"] if current and mode == "add" and not replacing else 0)
     if new_qty > MAX_ITEM_QUANTITY:
         raise AppError("VALIDATION_ERROR", f"At most {MAX_ITEM_QUANTITY} of one dish", status=422, commit=declared)
-    if replacing:
-        conn.execute("delete from cart_items where cart_id = %s", (cart["id"],))
-    conn.execute(
-        """
-        insert into cart_items (cart_id, dish_id, quantity) values (%s, %s, %s)
-        on conflict (cart_id, dish_id) do update set quantity = excluded.quantity
-        """,
-        (cart["id"], dish_id, new_qty),
-    )
-    conn.execute(
-        "update carts set restaurant_id = %s, updated_at = %s where id = %s",
-        (dish.restaurant_id, clock.now(), cart["id"]),
-    )
-    return view_cart(conn, user_id, diet=diet)
+    with conn.pipeline():  # the writes in one round trip
+        if replacing:
+            conn.execute("delete from cart_items where cart_id = %s", (cart["id"],))
+        conn.execute(
+            """
+            insert into cart_items (cart_id, dish_id, quantity) values (%s, %s, %s)
+            on conflict (cart_id, dish_id) do update set quantity = excluded.quantity
+            """,
+            (cart["id"], dish_id, new_qty),
+        )
+        conn.execute(
+            "update carts set restaurant_id = %s, updated_at = %s where id = %s",
+            (dish.restaurant_id, clock.now(), cart["id"]),
+        )
+    return build_view(profile, cart_lines(conn, cart["id"]), session, diet)
 
 
 def _touch(conn: Connection[DictRow], cart_id: UUID) -> None:

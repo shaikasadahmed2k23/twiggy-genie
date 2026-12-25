@@ -20,7 +20,14 @@ from app.models import Dish, Menu, MenuDish, RestaurantInfo, SearchDish, SearchP
 from app.services.eta import eta_minutes, haversine_km
 from app.services.cart import avoid_set, effective_diet, session_allergens
 from app.services.guardrails import dish_block
-from app.services.users import delivery_point, get_profile, normalize_allergens, normalize_city
+from app.services.users import (
+    delivery_point,
+    get_profile,
+    normalize_allergens,
+    normalize_city,
+    profile_cursor,
+    profile_from_row,
+)
 
 _STOPWORDS = frozenset({
     "a", "an", "the", "and", "or", "with", "in", "near", "me", "some", "for", "of", "to", "i", "want",
@@ -106,9 +113,14 @@ def restaurant_info(row: dict[str, Any]) -> RestaurantInfo:
 
 def search_restaurants(conn: Connection[DictRow], user_id: UUID, params: SearchParams) -> SearchResult:
     """Restaurants in a city with dishes this user can safely eat that match the filters."""
-    profile = get_profile(conn, user_id)
+    with conn.pipeline():  # profile and session allergens in one round trip
+        profile_cur = profile_cursor(conn, user_id)
+        session_cur = conn.execute("select session_allergens from carts where user_id = %s", (user_id,))
+    profile = profile_from_row(profile_cur.fetchone())
+    session_row = session_cur.fetchone()
+    session = list(session_row["session_allergens"]) if session_row else []
     city = normalize_city(params.city) if params.city else profile.city
-    avoid = avoid_set(profile.allergens, session_allergens(conn, user_id) + normalize_allergens(params.exclude_allergens))
+    avoid = avoid_set(profile.allergens, session + normalize_allergens(params.exclude_allergens))
     diet = effective_diet(profile.diet, params.diet)
     intent = interpret_query(params.query, params.min_spice, params.max_spice)
 
