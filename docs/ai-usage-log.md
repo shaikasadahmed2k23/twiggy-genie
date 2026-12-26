@@ -341,6 +341,16 @@ Default English. Tests in `tests/test_reply_language.py` (commit 84bbbf0).
 
 ## Live QA pass on prod
 
-**AI wrote:** no fixes in the repo yet for the bugs below.
+**AI wrote (fixes, in code with tests):**
+- Doubled quantity: a dish already in the cart is sent as `mode="set"` with its quantity unless the user asks
+  for more ("one more", "2 plates", "aur ek"), in `agent/safety.py` `gate_cart_intent` (9795e7f).
+- Silent cart replace: the server returns `CART_RESTAURANT_CONFLICT` (what is in the cart, what to do next)
+  unless `replace_cart=true`; Genie sets it only after a yes to "Your cart has X from Y. Replace it?"
+  (1740d65, 9795e7f).
+- Stale ticket: the server already refuses an old confirmation id (`CART_CHANGED`, now with a next-step
+  message and a test); older tickets show "Expired - cart changed" with the button disabled (1740d65, 50e882e).
+- Over-limit ticket: "Rs 456 is above your Rs 300 limit" and "Yes, go ahead at Rs 456" (50e882e).
+- "Find me X" lists the top 3 and asks before adding (9795e7f). Footer tool count matches the receipts (50e882e).
+- Opening hours read in India time for display; ordering still uses `is_open` (515c0c2).
 
 **I checked / changed:** I ran a live QA pass on prod and found the doubled-quantity, silent cart-replace and stale-ticket bugs, and asked for fixes in code.
