@@ -165,6 +165,10 @@ environment variable because of how spaces in args are handled on Windows:
 }
 ```
 
+![Twiggy Genie tools running in Claude Desktop](docs/mcp-client-claude-desktop.png)
+
+*Twiggy Genie tools running in Claude Desktop*
+
 **Tools:** `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`,
 `track_order` and `cancel_order`. `place_order` only works with a `confirmation_id` from
 `preview_order`. Totals above ₹2,000 also need `confirm_high_value=true`. A total above the profile budget, or above a
