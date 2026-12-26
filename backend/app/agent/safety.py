@@ -11,6 +11,9 @@ Per-conversation stage:   idle -> previewed -> high_value_asked -> confirmed
 place_order needs: a preview shown in the PREVIOUS turn with that exact confirmation_id, and an
 explicit yes as the CURRENT user message; confirm_high_value=true additionally needs stage
 high_value_asked, i.e. a second yes after the amount was stated.
+A price limit the user states ("under 150") is kept as max_total and sent with every preview and
+place. A preview over the limit (or the budget) ends with "Go ahead at Rs X?"; only an explicit yes
+right after it lets place_order through, and then the agent itself sets confirm_over_limit=true.
 """
 from __future__ import annotations
 
@@ -153,6 +156,34 @@ def mentioned_diet(text: str) -> Diet | None:
     return max(hits, key=lambda d: DIET_RANK[d]) if hits else None
 
 
+# ---------- a price limit mentioned in chat ----------
+
+_RS = r"(?:₹|rs\.?|inr|rupees?)?\s*"
+_NUM = r"(\d[\d,]*)"
+# "under 150", "below Rs 150", "less than ₹150", "max 150", "budget 150", "within 150", "upto 150".
+_LIMIT_BEFORE = re.compile(
+    r"\b(?:under|below|less\s+than|within|up\s*to|upto|max(?:imum)?|at\s+most|not\s+more\s+than|"
+    r"no\s+more\s+than|budget(?:\s+(?:is|of))?(?:\s+hai)?)\s*(?:of\s+)?" + _RS + _NUM, re.IGNORECASE
+)
+# "150 se kam", "150 tak", "150 ke andar", "150 ke neeche", "Rs 150 max", "150 or less".
+_LIMIT_AFTER = re.compile(
+    _RS + _NUM + r"\s*(?:rs|rupees?|₹)?\s*(?:se\s+kam|tak|ke\s+andar|ke\s+under|ke\s+neeche|ke\s+niche|"
+    r"max(?:imum)?\b|or\s+less|and\s+under|budget)", re.IGNORECASE
+)
+MIN_PRICE_LIMIT = 30  # smaller numbers are quantities ("max 2"), not rupees
+
+
+def mentioned_limit(text: str) -> int | None:
+    """A price limit the user states in this message ("under 150", "150 se kam", "budget 150"), rupees."""
+    found = []
+    for pattern in (_LIMIT_BEFORE, _LIMIT_AFTER):
+        for m in pattern.finditer(text):
+            value = int(m.group(1).replace(",", ""))
+            if value >= MIN_PRICE_LIMIT:
+                found.append(value)
+    return min(found) if found else None
+
+
 # ---------- state ----------
 
 
@@ -169,6 +200,9 @@ class AgentState:
     order_id: str | None = None
     session_allergens: list[str] = field(default_factory=list)
     session_diet: Diet | None = None
+    max_total: int | None = None          # a price limit the user stated in this chat
+    over_limit: bool = False              # the shown preview is above its limit (budget or max_total)
+    limit: int | None = None              # that preview's limit
     dishes: dict[str, dict[str, Any]] = field(default_factory=dict)  # dish_id -> veg_type, jain_friendly, allergens
 
     @classmethod
@@ -185,6 +219,9 @@ class AgentState:
         """Remember allergens and diet the user mentions anywhere in this conversation."""
         self.session_allergens = sorted(set(self.session_allergens) | set(mentioned_allergens(text)))
         self.session_diet = stricter_diet(self.session_diet, mentioned_diet(text))
+        limit = mentioned_limit(text)
+        if limit is not None:
+            self.max_total = limit  # the latest stated limit wins
 
     def remember_dishes(self, dishes: list[dict[str, Any]]) -> None:
         """Keep the diet facts of dishes seen in tool results (bounded), for the diet gate."""
@@ -263,15 +300,18 @@ def gate_place_order(state: AgentState, args: dict[str, Any], user_text: str) ->
                       "place_order with confirm_high_value=true.")
     if args.get("confirm_high_value") and not state.requires_high_value_ack:
         args = {**args, "confirm_high_value": False}  # nothing to acknowledge
+    # The yes above came right after "Go ahead at Rs X?" (the preview reply); never the model's say-so.
+    args = {**args, "confirm_over_limit": bool(state.over_limit)}
     return GateResult(args=args)
 
 
 SESSION_CHECK_TOOLS = frozenset({"search_restaurants", "add_to_cart", "view_cart", "preview_order", "place_order"})
+LIMIT_TOOLS = frozenset({"preview_order", "place_order"})  # take max_total
 
 
 def inject_session(state: AgentState, name: str, args: dict[str, Any]) -> dict[str, Any]:
-    """Add what the user said in this chat (allergens, diet) to a call that accepts it, whatever the
-    model sent: allergens are merged, the diet only ever gets stricter."""
+    """Add what the user said in this chat (allergens, diet, price limit) to a call that accepts it,
+    whatever the model sent: allergens are merged, the diet and the limit only ever get stricter."""
     if name not in SESSION_CHECK_TOOLS:
         return args
     out = dict(args)
@@ -282,6 +322,14 @@ def inject_session(state: AgentState, name: str, args: dict[str, Any]) -> dict[s
     if state.session_diet:
         sent_diet = out.get("diet") if out.get("diet") in DIET_RANK else None
         out["diet"] = stricter_diet(state.session_diet, sent_diet)
+    if name in LIMIT_TOOLS:
+        sent_limit = out.get("max_total")
+        sent_limit = sent_limit if isinstance(sent_limit, int) and not isinstance(sent_limit, bool) and sent_limit > 0 else None
+        limits = [v for v in (state.max_total, sent_limit) if v is not None]
+        if limits:
+            out["max_total"] = min(limits)
+        else:
+            out.pop("max_total", None)
     return out
 
 
@@ -318,12 +366,17 @@ def finish_turn(state: AgentState, user_text: str, preview: dict[str, Any] | Non
     if order is not None:
         state.stage, state.order_id = "confirmed", str(order.get("id"))
         state.confirmation_id, state.total, state.shown_turn, state.requires_high_value_ack = None, None, None, False
+        state.max_total, state.over_limit, state.limit = None, False, None  # a limit is for one order
     elif preview is not None:
         state.stage = "previewed"
         state.confirmation_id = str(preview["confirmation_id"])
         state.total = int(preview["total"])
         state.requires_high_value_ack = bool(preview["requires_high_value_ack"])
         state.shown_turn = current
+        state.over_limit = bool(preview.get("over_limit"))
+        state.limit = int(preview["limit"]) if preview.get("limit") is not None else None
+        if state.over_limit:
+            reply = ask_over_limit(reply, state.total, state.limit, preview)
     elif (state.stage == "previewed" and state.requires_high_value_ack and state.shown_turn == current - 1
           and confirms(user_text, state.total)):
         state.stage, state.shown_turn = "high_value_asked", current
@@ -336,3 +389,18 @@ def finish_turn(state: AgentState, user_text: str, preview: dict[str, Any] | Non
         state.stage = "idle"  # the user did something else; a later yes needs a fresh preview
     state.turn = current + 1
     return reply
+
+
+def go_ahead_question(total: int) -> str:
+    """The exact question a plain yes answers when a total is over its limit."""
+    return f"Go ahead at Rs {total}?"
+
+
+def ask_over_limit(reply: str, total: int, limit: int | None, preview: dict[str, Any]) -> str:
+    """Make sure a preview over its limit says total vs limit in plain words and ends with the question."""
+    if go_ahead_question(total).lower() in reply.lower():
+        return reply
+    stated = preview.get("max_total")
+    what = ("the Rs {} limit you gave" if stated is not None and limit == stated else "your budget of Rs {}").format(limit)
+    line = f"The total is Rs {total}, above {what}. {go_ahead_question(total)}"
+    return (reply.rstrip() + "\n\n" if reply.strip() else "") + line

@@ -15,6 +15,7 @@ from app.models import (
     Order,
     OrderPreview,
     PlaceOrderIn,
+    PreviewOrderIn,
     SearchParams,
     SearchResult,
     SessionChecksIn,
@@ -22,7 +23,7 @@ from app.models import (
 
 __all__ = [
     "AddToCartIn", "CancelOrderIn", "CartView", "GetMenuIn", "Menu", "NoInput", "Order", "OrderPreview",
-    "PlaceOrderIn", "SearchParams", "SearchResult", "SessionChecksIn", "TrackOrderIn",
+    "PlaceOrderIn", "PreviewOrderIn", "SearchParams", "SearchResult", "SessionChecksIn", "TrackOrderIn",
 ]
 
 

@@ -38,6 +38,7 @@ from app.mcp_server.schemas import (
     Order,
     OrderPreview,
     PlaceOrderIn,
+    PreviewOrderIn,
     SearchParams,
     SessionChecksIn,
     SearchResult,
@@ -91,7 +92,9 @@ DESCRIPTIONS: dict[str, str] = {
         "Prepare the order for confirmation. Re-checks the cart (restaurant open, every dish still safe) and "
         "returns confirmation_id, items, subtotal, delivery_fee, total, eta_minutes, expires_at (10 minutes) "
         "and requires_high_value_ack. Pass exclude_allergens / diet the user mentioned in the chat: a cart "
-        "holding a dish that breaks them fails with ALLERGEN_CONFLICT / DIET_CONFLICT. The delivery address always comes from the user's profile. Show this "
+        "holding a dish that breaks them fails with ALLERGEN_CONFLICT / DIET_CONFLICT. Pass max_total when the "
+        "user stated a price limit; a total above the limit (or the profile budget) comes back with "
+        "over_limit=true: tell them the total and the limit. The delivery address always comes from the user's profile. Show this "
         "preview to the user and wait for an explicit \"yes\" before calling place_order. Never place an "
         "order the user has not confirmed."
     ),
@@ -100,7 +103,9 @@ DESCRIPTIONS: dict[str, str] = {
         "the preview, with the confirmation_id from preview_order. The server rejects an unknown, expired or "
         "already used confirmation id, and a cart that changed after the preview (preview again). When the "
         "preview had requires_high_value_ack=true (total above Rs 2000), first ask the user to confirm the "
-        "amount a second time, then call with confirm_high_value=true. Returns the placed order with its id, "
+        "amount a second time, then call with confirm_high_value=true. When the preview had over_limit=true, "
+        "the user must first say yes to going ahead at that total, then call with confirm_over_limit=true "
+        "(and the same max_total); otherwise it fails with BUDGET_EXCEEDED. Returns the placed order with its id, "
         "status and ETA."
     ),
     "track_order": (
@@ -137,15 +142,16 @@ def _view(conn: Connection[DictRow], user_id: UUID, args: SessionChecksIn) -> Ca
     return cart.view_cart(conn, user_id, args.exclude_allergens, args.diet)
 
 
-def _preview(conn: Connection[DictRow], user_id: UUID, args: SessionChecksIn) -> OrderPreview:
+def _preview(conn: Connection[DictRow], user_id: UUID, args: PreviewOrderIn) -> OrderPreview:
     """preview_order -> services.orders."""
-    return orders.preview_order(conn, user_id, args.exclude_allergens, args.diet)
+    return orders.preview_order(conn, user_id, args.exclude_allergens, args.diet, args.max_total)
 
 
 def _place(conn: Connection[DictRow], user_id: UUID, args: PlaceOrderIn) -> Order:
     """place_order -> services.orders (all confirmation checks happen there)."""
     return orders.place_order(conn, user_id, args.confirmation_id, args.confirm_high_value,
-                              args.exclude_allergens, args.diet)
+                              args.exclude_allergens, args.diet,
+                              args.max_total, args.confirm_over_limit)
 
 
 def _track(conn: Connection[DictRow], user_id: UUID, args: TrackOrderIn) -> Order:
@@ -164,7 +170,7 @@ TOOLS: dict[str, tuple[type[BaseModel], type[BaseModel], Handler, bool]] = {
     "get_menu": (GetMenuIn, Menu, _menu, True),
     "add_to_cart": (AddToCartIn, CartView, _add, False),
     "view_cart": (SessionChecksIn, CartView, _view, False),  # keeps declared allergens on the cart
-    "preview_order": (SessionChecksIn, OrderPreview, _preview, False),
+    "preview_order": (PreviewOrderIn, OrderPreview, _preview, False),
     "place_order": (PlaceOrderIn, Order, _place, False),
     "track_order": (TrackOrderIn, Order, _track, False),  # writes catch-up status events, but idempotent
     "cancel_order": (CancelOrderIn, Order, _cancel, False),

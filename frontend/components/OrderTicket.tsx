@@ -64,10 +64,16 @@ export function OrderTicket({
             <strong>{rupees(preview.total)}</strong> a second time.
           </Notice>
         )}
-        {preview.over_budget && (
+        {preview.over_limit && preview.max_total != null && preview.max_total < preview.budget ? (
           <p className="text-sm text-amber-ink">
-            {rupees(preview.total - preview.budget)} over your {rupees(preview.budget)} budget.
+            {rupees(preview.total - preview.max_total)} over the {rupees(preview.max_total)} limit you gave.
           </p>
+        ) : (
+          preview.over_budget && (
+            <p className="text-sm text-amber-ink">
+              {rupees(preview.total - preview.budget)} over your {rupees(preview.budget)} budget.
+            </p>
+          )
         )}
       </div>
       <div className="flex flex-wrap gap-2 border-t border-line px-5 py-3">

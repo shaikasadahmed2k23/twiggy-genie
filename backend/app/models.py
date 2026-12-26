@@ -254,6 +254,19 @@ class SessionChecksIn(BaseModel):
     _split_commas = field_validator("exclude_allergens", mode="before")(split_allergen_list)
 
 
+MAX_TOTAL_FIELD = dict(
+    gt=0, le=100_000,
+    description="A price limit the user stated in this conversation ('under 150'), rupees. The order is "
+    "checked against the lower of this and the profile budget",
+)
+
+
+class PreviewOrderIn(SessionChecksIn):
+    """preview_order input: the session checks plus a price limit the user stated."""
+
+    max_total: int | None = Field(None, **MAX_TOTAL_FIELD)
+
+
 class CartRestaurant(BaseModel):
     """The restaurant a cart belongs to."""
 
@@ -291,7 +304,7 @@ class CartView(BaseModel):
     total: int = Field(description="subtotal + delivery_fee, rupees")
     eta_minutes: int | None = Field(description="Delivery estimate in minutes, null when empty")
     budget: int = Field(description="The user's budget from their profile, rupees")
-    over_budget: bool = Field(description="True if total exceeds the budget (allowed, but tell the user)")
+    over_budget: bool = Field(description="True if total exceeds the budget (preview_order will mark it over_limit)")
     session_allergens: list[str] = Field(description="Allergens declared this session, checked with the profile's")
     applied_diet: Diet = Field("nonveg", description="The diet the items were checked against (profile, or stricter if stated)")
     has_conflicts: bool = Field(False, description="True if any item has a blocked_reason")
@@ -332,6 +345,12 @@ class OrderPreview(BaseModel):
     delivery_address: str = Field(description="From the user's profile; cannot be changed per order")
     budget: int = Field(description="The user's budget, rupees")
     over_budget: bool = Field(description="True if total exceeds the budget")
+    max_total: int | None = Field(None, description="The price limit the user stated (max_total), if any")
+    limit: int = Field(0, description="The limit this order is checked against: the lower of budget and max_total")
+    over_limit: bool = Field(
+        False, description="True if total is above limit: tell the user the total and the limit and ask "
+        "'Go ahead at Rs <total>?'; place_order then needs confirm_over_limit=true after their yes",
+    )
     session_allergens: list[str]
     expires_at: datetime = Field(description="The confirmation_id stops working after this time (10 minutes)")
 
@@ -346,6 +365,12 @@ class PlaceOrderIn(BaseModel):
         False,
         description="Must be true when the preview's requires_high_value_ack is true (total above Rs 2000), "
         "and only after the user has confirmed that amount again",
+    )
+    max_total: int | None = Field(None, **MAX_TOTAL_FIELD)
+    confirm_over_limit: bool = Field(
+        False,
+        description="Must be true when the total is above the limit (preview over_limit=true), and only after "
+        "the user said yes to going ahead at that total. confirm_high_value=true also counts",
     )
     exclude_allergens: list[str] = Field(
         default_factory=list, max_length=20,

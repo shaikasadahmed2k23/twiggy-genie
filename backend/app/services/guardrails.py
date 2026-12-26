@@ -29,7 +29,7 @@ class DishFacts(Protocol):
 class Block:
     """Why a dish is not allowed for this user: a stable code plus a human message."""
 
-    code: Literal["ALLERGEN_CONFLICT", "DIET_CONFLICT"]
+    code: Literal["ALLERGEN_CONFLICT", "DIET_CONFLICT", "BUDGET_EXCEEDED"]
     message: str
 
 
@@ -76,3 +76,18 @@ def dish_block(diet: Diet, user_allergens: Iterable[str], dish: DishFacts) -> Bl
             what = "not Jain-friendly"
         return Block("DIET_CONFLICT", f"{what}; your diet is {diet}")
     return None
+
+
+def spending_limit(budget: int, max_total: int | None) -> int:
+    """The limit an order is checked against: the profile budget, or a lower limit the user stated."""
+    return budget if max_total is None else min(budget, max_total)
+
+
+def over_limit_block(total: int, budget: int, max_total: int | None, confirmed: bool) -> Block | None:
+    """BUDGET_EXCEEDED if the total is above the limit and the user has not said yes to that total."""
+    limit = spending_limit(budget, max_total)
+    if total <= limit or confirmed:
+        return None
+    which = "the limit you gave" if max_total is not None and max_total < budget else "your budget"
+    return Block("BUDGET_EXCEEDED", f"Total Rs {total} is above {which} of Rs {limit}. Ask the user "
+                 f"\"Go ahead at Rs {total}?\" and only after their yes call place_order with confirm_over_limit=true")

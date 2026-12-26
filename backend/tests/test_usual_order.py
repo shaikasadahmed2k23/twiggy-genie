@@ -22,7 +22,7 @@ pytestmark = [pytest.mark.anyio, pytest.mark.slow]
 async def user_with_past_order(http: httpx2.AsyncClient, db_conn: Connection[DictRow], dish_id: str,
                                quantity: int = 2) -> tuple[UUID, str]:
     """A fresh user who already ordered `quantity` x dish_id (through REST, as in the web app)."""
-    token = await eval_token(http, diet="nonveg", allergens=[])
+    token = await eval_token(http, diet="nonveg", allergens=[], budget=5000)
     h = bearer(token)
     assert (await http.post("/api/cart/items", json={"dish_id": dish_id, "quantity": quantity}, headers=h)).status_code == 200
     cid = (await http.post("/api/orders/preview", headers=h)).json()["confirmation_id"]

@@ -221,7 +221,7 @@ def compact_result(name: str, data: dict[str, Any], state: AgentState) -> dict[s
             **_pick(data, "confirmation_id"), "restaurant": (data.get("restaurant") or {}).get("name"),
             "items": [_pick(i, "name", "quantity", "line_total") for i in data.get("items", [])],
             **_pick(data, "subtotal", "delivery_fee", "total", "eta_minutes", "requires_high_value_ack",
-                    "budget", "over_budget", "delivery_address", "expires_at"),
+                    "budget", "over_budget", "max_total", "limit", "over_limit", "delivery_address", "expires_at"),
         }
     if name in ("place_order", "track_order", "cancel_order"):
         return {
@@ -266,7 +266,8 @@ def summarize(name: str, outcome: ToolOutcome) -> str:
             return f"{d['item_count']} items from {d['restaurant']['name']}, total Rs {d['total']}"
         if name == "preview_order":
             hv = ", needs a second confirmation (high value)" if d.get("requires_high_value_ack") else ""
-            return f"preview: {len(d['items'])} items, total Rs {d['total']}, ETA {d['eta_minutes']} min{hv}"
+            over = f", above the Rs {d.get('limit')} limit" if d.get("over_limit") else ""
+            return f"preview: {len(d['items'])} items, total Rs {d['total']}, ETA {d['eta_minutes']} min{hv}{over}"
         if name in ("place_order", "track_order", "cancel_order"):
             return f"order {str(d['id'])[:8]} {d['status']}, total Rs {d['total']}, ETA {d['eta_minutes']} min"
     except (KeyError, TypeError):

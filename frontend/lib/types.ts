@@ -70,6 +70,9 @@ export interface Preview {
   delivery_address: string;
   budget: number;
   over_budget: boolean;
+  max_total?: number | null;
+  limit?: number;
+  over_limit?: boolean;
   session_allergens: string[];
   expires_at: string;
 }

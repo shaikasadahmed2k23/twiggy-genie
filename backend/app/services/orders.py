@@ -33,7 +33,7 @@ from app.models import (
 from app.services import simulator
 from app.services.cart import avoid_set, cart_hash, cart_lines, cart_row, declare_session, effective_diet, line_dish
 from app.services.eta import eta_minutes, haversine_km
-from app.services.guardrails import dish_block
+from app.services.guardrails import dish_block, over_limit_block, spending_limit
 from app.services.users import delivery_point, get_profile
 
 
@@ -77,9 +77,10 @@ def _check_cart(profile: Profile, cart: DictRow, lines: list[DictRow],
 
 
 def preview_order(conn: Connection[DictRow], user_id: UUID, exclude_allergens: list[str] | None = None,
-                  diet: Diet | None = None) -> OrderPreview:
+                  diet: Diet | None = None, max_total: int | None = None) -> OrderPreview:
     """Validate the cart and store a preview; its id is the confirmation_id (valid 10 minutes).
-    exclude_allergens / diet: what the user said in this chat (allergens are kept on the cart)."""
+    exclude_allergens / diet / max_total: what the user said in this chat (allergens are kept on the cart).
+    A total above the limit (budget, or a lower max_total) still previews, marked over_limit."""
     profile = get_profile(conn, user_id)
     cart = cart_row(conn, user_id, lock=True)
     session, declared = declare_session(conn, cart, exclude_allergens)
@@ -116,7 +117,9 @@ def preview_order(conn: Connection[DictRow], user_id: UUID, exclude_allergens: l
         items=items, subtotal=subtotal, delivery_fee=DELIVERY_FEE, total=total, eta_minutes=eta,
         requires_high_value_ack=needs_high_value_ack(total), high_value_threshold=HIGH_VALUE_THRESHOLD,
         delivery_address=profile.address_line, budget=profile.default_budget,
-        over_budget=total > profile.default_budget, session_allergens=session,
+        over_budget=total > profile.default_budget, max_total=max_total,
+        limit=spending_limit(profile.default_budget, max_total),
+        over_limit=total > spending_limit(profile.default_budget, max_total), session_allergens=session,
         expires_at=expires_at,
     )
 
@@ -124,11 +127,13 @@ def preview_order(conn: Connection[DictRow], user_id: UUID, exclude_allergens: l
 def place_order(
     conn: Connection[DictRow], user_id: UUID, confirmation_id: str | UUID, confirm_high_value: bool = False,
     exclude_allergens: list[str] | None = None, diet: Diet | None = None,
+    max_total: int | None = None, confirm_over_limit: bool = False,
 ) -> Order:
     """Turn a valid preview into an order, atomically.
 
     Requires: the preview is this user's, unused, unexpired, the live cart still hashes the same,
-    the restaurant is open, every dish is still safe, and confirm_high_value if total > 2000.
+    the restaurant is open, every dish is still safe, confirm_high_value if total > 2000, and
+    confirm_over_limit if total is above the budget or the stated max_total (confirm_high_value counts).
     The address is snapshotted from the profile. Order + items + first event + preview used +
     cart cleared happen in one transaction: all or nothing.
     """
@@ -165,6 +170,10 @@ def place_order(
                     "then call place_order with confirm_high_value=true.",
                     status=409,
                 )
+            over = over_limit_block(preview["total"], profile.default_budget, max_total,
+                                    confirm_over_limit or confirm_high_value)
+            if over is not None:
+                raise AppError(over.code, over.message, status=409)
 
             lat, lng = delivery_point(profile, r["city"])
             order = conn.execute(

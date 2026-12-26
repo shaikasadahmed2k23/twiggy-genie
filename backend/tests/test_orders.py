@@ -68,7 +68,7 @@ def _place(client: TestClient, tok: str, cid: str, **extra: object) -> object:
 @pytest.mark.slow
 def test_preview_then_place(client: TestClient, db_conn: Connection[DictRow], frozen: FrozenClock) -> None:
     """Preview gives a 10-minute confirmation id; place creates the order with the profile address and clears the cart."""
-    tok = new_eval_token(client, diet="nonveg", city="Pune")
+    tok = new_eval_token(client, diet="nonveg", city="Pune", budget=5000)  # under budget: no over-limit step
     cart = _fill(client, tok, db_conn, qty=2)
     p = _preview(client, tok)
     assert p["total"] == cart["total"] and p["requires_high_value_ack"] is False
@@ -107,7 +107,7 @@ def test_preview_empty_cart(client: TestClient) -> None:
 @pytest.mark.slow
 def test_cart_change_after_preview(client: TestClient, db_conn: Connection[DictRow]) -> None:
     """Changing the cart after preview invalidates it with CART_CHANGED (and nothing is ordered)."""
-    tok = new_eval_token(client, diet="nonveg")
+    tok = new_eval_token(client, diet="nonveg", budget=5000)
     cart = _fill(client, tok, db_conn)
     p = _preview(client, tok)
     dish = cart["items"][0]["dish_id"]
