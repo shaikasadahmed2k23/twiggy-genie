@@ -163,7 +163,9 @@ def place_order(
             lines = cart_lines(conn, cart["id"])
             live_hash = cart_hash(cart["restaurant_id"], [(li["dish_id"], li["quantity"]) for li in lines])
             if live_hash != preview["cart_hash"]:
-                raise AppError("CART_CHANGED", "Your cart changed after the preview. Preview the order again.", status=409)
+                raise AppError("CART_CHANGED", "The cart changed after this preview, so its confirmation_id no longer "
+                               "matches. Call preview_order again, show the new preview, and after the user's yes "
+                               "call place_order with the new confirmation_id.", status=409)
             r = _check_cart(profile, cart, lines, session, diet, declared=declared)
             if preview["requires_high_value_ack"] and not confirm_high_value:
                 raise AppError(

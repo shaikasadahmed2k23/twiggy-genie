@@ -133,6 +133,14 @@ def build_view(profile: Profile, lines: list[DictRow], session: list[str], diet:
     )
 
 
+def cart_summary(lines: list[DictRow]) -> str:
+    """'Veg Biryani' / 'Veg Biryani x2 and Raita' / 'A, B and 2 more', for messages."""
+    names = [li["name"] + (f" x{li['quantity']}" if li["quantity"] > 1 else "") for li in lines]
+    if len(names) > 3:
+        names = names[:2] + [f"{len(names) - 2} more"]
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
 def add_to_cart(
     conn: Connection[DictRow],
     user_id: UUID,
@@ -147,8 +155,8 @@ def add_to_cart(
 
     exclude_allergens are merged into the cart's session_allergens (they only grow until the
     cart is cleared or an order is placed). Adding is guarded against profile UNION session
-    allergens: ALLERGEN_CONFLICT / DIET_CONFLICT, RESTAURANT_CLOSED, CART_DIFFERENT_RESTAURANT
-    (unless replace_cart). Removing is never blocked.
+    allergens: ALLERGEN_CONFLICT / DIET_CONFLICT, RESTAURANT_CLOSED, CART_RESTAURANT_CONFLICT
+    (unless replace_cart: the cart is never emptied without it). Removing is never blocked.
     """
     dish_id = dish_id.strip().upper()
     row = conn.execute(_DISH_SQL, (dish_id,)).fetchone()
@@ -185,8 +193,10 @@ def add_to_cart(
     replacing = bool(lines) and cart["restaurant_id"] not in (None, dish.restaurant_id)
     if replacing and not replace_cart:
         raise AppError(
-            "CART_DIFFERENT_RESTAURANT",
-            "Your cart has items from another restaurant. Pass replace_cart=true to empty it first.",
+            "CART_RESTAURANT_CONFLICT",
+            f"Your cart has {cart_summary(lines)} from {lines[0]['r_name']}. {dish.name} is from {row['r_name']}, "
+            "and a cart holds one restaurant. Ask the user whether to replace the cart; if they agree, call "
+            "add_to_cart again with replace_cart=true.",
             status=409,
             commit=declared,
         )

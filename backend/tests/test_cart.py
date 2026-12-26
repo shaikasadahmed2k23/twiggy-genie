@@ -231,13 +231,19 @@ def test_add_mode_rejects_zero_and_over_max(client: TestClient, db_conn: Connect
 
 
 def test_cart_different_restaurant(client: TestClient, db_conn: Connection[DictRow]) -> None:
-    """A second restaurant is refused unless replace_cart=true, which empties the cart first."""
+    """A second restaurant is refused with CART_RESTAURANT_CONFLICT (cart untouched, the message names what
+    is in it and what to do next) unless replace_cart=true, which empties the cart first."""
     tok = new_eval_token(client, diet="nonveg")
     a = dish_where(db_conn, "r.is_open and r.id = 'R001'")
     b = dish_where(db_conn, "r.is_open and r.id = 'R002'")
-    client.post("/api/cart/items", headers=bearer(tok), json={"dish_id": a})
+    first = client.post("/api/cart/items", headers=bearer(tok), json={"dish_id": a}).json()
     r = client.post("/api/cart/items", headers=bearer(tok), json={"dish_id": b})
-    assert r.status_code == 409 and r.json()["error"]["code"] == "CART_DIFFERENT_RESTAURANT"
+    assert r.status_code == 409 and r.json()["error"]["code"] == "CART_RESTAURANT_CONFLICT"
+    msg = r.json()["error"]["message"]
+    assert msg.startswith(f"Your cart has {first['items'][0]['name']} from {first['restaurant']['name']}.")
+    assert "replace_cart=true" in msg and "Ask the user" in msg
+    still = client.get("/api/cart", headers=bearer(tok)).json()
+    assert [i["dish_id"] for i in still["items"]] == [a]  # never emptied silently
     c = client.post("/api/cart/items", headers=bearer(tok), json={"dish_id": b, "replace_cart": True}).json()
     assert c["restaurant"]["id"] == "R002" and [i["dish_id"] for i in c["items"]] == [b]
 

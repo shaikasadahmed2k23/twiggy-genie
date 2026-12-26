@@ -119,6 +119,25 @@ def test_cart_change_after_preview(client: TestClient, db_conn: Connection[DictR
     assert _place(client, tok, _preview(client, tok)["confirmation_id"]).status_code == 201  # type: ignore[attr-defined]
 
 
+@pytest.mark.slow
+def test_stale_ticket_after_newer_preview_is_refused(client: TestClient, db_conn: Connection[DictRow]) -> None:
+    """An older ticket's confirmation_id fails once the cart changed and was previewed again (the cart
+    hash no longer matches); nothing is ordered, and the newest ticket still works."""
+    tok = new_eval_token(client, diet="nonveg", budget=5000)
+    cart = _fill(client, tok, db_conn)
+    old = _preview(client, tok)
+    dish = cart["items"][0]["dish_id"]
+    client.post("/api/cart/items", headers=bearer(tok), json={"dish_id": dish, "quantity": 2, "mode": "set"})
+    new = _preview(client, tok)
+    assert new["confirmation_id"] != old["confirmation_id"] and new["total"] != old["total"]
+    r = _place(client, tok, old["confirmation_id"])
+    err = r.json()["error"]  # type: ignore[attr-defined]
+    assert r.status_code == 409 and err["code"] == "CART_CHANGED"  # type: ignore[attr-defined]
+    assert "preview_order again" in err["message"]
+    assert client.get("/api/orders", headers=bearer(tok)).json()["orders"] == []
+    assert _place(client, tok, new["confirmation_id"]).status_code == 201  # type: ignore[attr-defined]
+
+
 def test_expired_preview(client: TestClient, db_conn: Connection[DictRow], frozen: FrozenClock) -> None:
     """A preview is valid for exactly 10 minutes."""
     tok = new_eval_token(client, diet="nonveg")

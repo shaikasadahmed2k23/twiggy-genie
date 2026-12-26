@@ -76,7 +76,7 @@ DESCRIPTIONS: dict[str, str] = {
     ),
     "add_to_cart": (
         "Add a dish to the user's cart, or change its quantity (mode='set'; quantity 0 removes it). The cart "
-        "holds one restaurant at a time: adding from another restaurant fails with CART_DIFFERENT_RESTAURANT "
+        "holds one restaurant at a time: adding from another restaurant fails with CART_RESTAURANT_CONFLICT "
         "unless replace_cart=true, which you should only send after the user agrees to empty the cart. The "
         "server rejects dishes that break the user's diet (DIET_CONFLICT) or contain their allergens "
         "(ALLERGEN_CONFLICT), and dishes from closed restaurants (RESTAURANT_CLOSED). Returns the whole cart "
