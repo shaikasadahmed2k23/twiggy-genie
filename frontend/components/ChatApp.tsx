@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, handleUnauthorized, toApiError } from "@/lib/api";
-import { applyEvent, CONFIRM_TEXT, errorMessage, newTurn, settlePending, turnsFromHistory, type Block, type ToolBlock, type Turn } from "@/lib/chat";
+import { applyEvent, cartMatches, confirmText, errorMessage, newTurn, settlePending, turnsFromHistory, type Block, type ToolBlock, type Turn } from "@/lib/chat";
 import { cx, items, rupees, seconds, statusLabel } from "@/lib/format";
 import { readSse } from "@/lib/sse";
 import type { Cart, ConversationDetail, ConversationSummary, Order, OrderList, Profile } from "@/lib/types";
@@ -172,7 +172,7 @@ export function ChatApp() {
     composer.current?.focus();
   }
 
-  const stages = ticketStages(turns);
+  const stages = ticketStages(turns, cart);
   const panelBody =
     order && panel === "order" ? (
       <Tracker key={order.id} initial={order} onChange={setOrder} />
@@ -277,8 +277,10 @@ export function ChatApp() {
   );
 }
 
-/** Which state each order ticket is in: only the newest preview can still be confirmed. */
-function ticketStages(turns: Turn[]): Map<number, TicketStage> {
+/** Which state each order ticket is in: only the newest preview of the cart as it is now can be
+ * confirmed. An older ticket, or one whose cart changed since, is "stale" (its confirmation id would be
+ * refused by the server anyway). */
+function ticketStages(turns: Turn[], cart: Cart | null): Map<number, TicketStage> {
   const stages = new Map<number, TicketStage>();
   const previews = turns.flatMap((t, i) => (t.preview ? [i] : []));
   previews.forEach((i, n) => {
@@ -286,8 +288,9 @@ function ticketStages(turns: Turn[]): Map<number, TicketStage> {
     const later = turns.slice(i + 1, until);
     const preview = turns[i].preview!;
     if (later.some((t) => t.order)) stages.set(i, "placed");
-    else if (n < previews.length - 1 || new Date(preview.expires_at).getTime() < Date.now()) stages.set(i, "inactive");
-    else if (preview.requires_high_value_ack && later.some((t) => t.userText === CONFIRM_TEXT && t.state === "done"))
+    else if (n < previews.length - 1 || !cartMatches(preview, cart)) stages.set(i, "stale");
+    else if (new Date(preview.expires_at).getTime() < Date.now()) stages.set(i, "inactive");
+    else if (preview.requires_high_value_ack && later.some((t) => t.userText === confirmText(preview) && t.state === "done"))
       stages.set(i, "confirm-amount");
     else stages.set(i, "confirm");
   });
@@ -313,6 +316,7 @@ function TurnView({
   canRetry: boolean;
 }) {
   const groups = groupBlocks(turn.blocks);
+  const toolCount = turn.blocks.filter((b) => b.kind === "tool").length; // matches the receipts shown
   const last = turn.blocks.at(-1);
   const waiting = turn.state === "streaming" && !(last?.kind === "tool" && last.status === "pending");
   return (
@@ -348,7 +352,7 @@ function TurnView({
           )}
           {turn.usage && turn.state === "done" && (
             <p className="text-xs text-muted">
-              {turn.usage.tool_calls} tool {turn.usage.tool_calls === 1 ? "call" : "calls"} · {seconds(turn.usage.latency_ms)}
+              {toolCount} tool {toolCount === 1 ? "call" : "calls"} · {seconds(turn.usage.latency_ms)}
               {turn.usage.llm_provider && turn.usage.llm_provider !== "none" ? ` · ${turn.usage.llm_provider}` : ""}
             </p>
           )}

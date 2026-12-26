@@ -1,11 +1,11 @@
 "use client";
 
-import { CONFIRM_TEXT } from "@/lib/chat";
+import { confirmText } from "@/lib/chat";
 import { rupees } from "@/lib/format";
 import type { Preview } from "@/lib/types";
 import { Button, Notice } from "./ui";
 
-export type TicketStage = "confirm" | "confirm-amount" | "placed" | "inactive";
+export type TicketStage = "confirm" | "confirm-amount" | "placed" | "stale" | "inactive";
 
 /** The order preview as a ticket: items, bill, ETA, address and the confirm buttons. */
 export function OrderTicket({
@@ -23,6 +23,7 @@ export function OrderTicket({
 }) {
   const hv = preview.requires_high_value_ack;
   const amountText = `Yes, confirm ${rupees(preview.total)}`;
+  const firstText = confirmText(preview);
   return (
     <section aria-label="Order ticket" className="max-w-md rounded-lg border border-line-strong bg-paper">
       <div className="px-5 pb-3 pt-4">
@@ -64,9 +65,9 @@ export function OrderTicket({
             <strong>{rupees(preview.total)}</strong> a second time.
           </Notice>
         )}
-        {preview.over_limit && preview.max_total != null && preview.max_total < preview.budget ? (
-          <p className="text-sm text-amber-ink">
-            {rupees(preview.total - preview.max_total)} over the {rupees(preview.max_total)} limit you gave.
+        {preview.over_limit && preview.limit != null ? (
+          <p className="text-sm font-medium text-amber-ink" data-testid="ticket-over-limit">
+            {rupees(preview.total)} is above your {rupees(preview.limit)} limit.
           </p>
         ) : (
           preview.over_budget && (
@@ -79,8 +80,8 @@ export function OrderTicket({
       <div className="flex flex-wrap gap-2 border-t border-line px-5 py-3">
         {stage === "confirm" && (
           <>
-            <Button onClick={() => onSend(CONFIRM_TEXT)} disabled={busy}>
-              {CONFIRM_TEXT}
+            <Button onClick={() => onSend(firstText)} disabled={busy}>
+              {firstText}
             </Button>
             <Button variant="secondary" onClick={onChange} disabled={busy}>
               Change something
@@ -98,7 +99,17 @@ export function OrderTicket({
           </>
         )}
         {stage === "placed" && <p className="text-sm font-medium text-veg">Order placed. Track it in the panel.</p>}
-        {stage === "inactive" && <p className="text-sm text-muted">This ticket has been replaced or expired.</p>}
+        {stage === "stale" && (
+          <>
+            <Button disabled aria-describedby={`stale-${preview.confirmation_id}`}>
+              {firstText}
+            </Button>
+            <p id={`stale-${preview.confirmation_id}`} className="self-center text-sm font-medium text-muted">
+              Expired - cart changed
+            </p>
+          </>
+        )}
+        {stage === "inactive" && <p className="text-sm text-muted">This ticket has expired. Ask Genie to preview again.</p>}
       </div>
     </section>
   );

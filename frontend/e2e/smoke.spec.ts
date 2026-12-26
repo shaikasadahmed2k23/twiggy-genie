@@ -77,7 +77,7 @@ test("high-value ticket asks for the amount on the second confirm", async ({ pag
     sent.push((route.request().postDataJSON() as { message: string }).message);
     const events: [string, unknown][] =
       sent.length === 1
-        ? [["preview", preview(2340)], ["text_delta", { text: "Total ₹2,340. Place it?" }], ["done", { usage: { latency_ms: 1, llm_provider: "gemini", llm_model: "m", tool_calls: 1 } }]]
+        ? [["cart", cart], ["preview", preview(2340)], ["text_delta", { text: "Total ₹2,340. Place it?" }], ["done", { usage: { latency_ms: 1, llm_provider: "gemini", llm_model: "m", tool_calls: 1 } }]]
         : [["text_delta", { text: "That is ₹2,340. Confirm again?" }], ["done", { usage: { latency_ms: 1, llm_provider: "gemini", llm_model: "m", tool_calls: 0 } }]];
     await route.fulfill({ headers: { "content-type": "text/event-stream" }, body: sse(events) });
   });
@@ -89,6 +89,60 @@ test("high-value ticket asks for the amount on the second confirm", async ({ pag
   await ticket.getByRole("button", { name: "Yes, place it" }).click();
   await ticket.getByRole("button", { name: "Yes, confirm ₹2,340" }).click();
   await expect.poll(() => sent).toEqual(["order the party pack", "Yes, place it", "Yes, confirm ₹2,340"]);
+});
+
+test("an older ticket shows 'Expired - cart changed' once the cart changes; footer counts the receipts", async ({ page, context }) => {
+  await signedIn(context, page);
+  const sent: string[] = [];
+  const doubled = { ...cart, items: [{ ...cart.items[0], quantity: 2, line_total: 456 }], item_count: 2, subtotal: 456, total: 486 };
+  await page.route("**/api/chat", async (route) => {
+    sent.push((route.request().postDataJSON() as { message: string }).message);
+    const events: [string, unknown][] =
+      sent.length === 1
+        ? [
+            ["tool_start", { name: "add_to_cart", args: { dish_id: "D0084" } }],
+            ["tool_end", { name: "add_to_cart", ok: true, error_code: null, latency_ms: 5, summary: "1 items", blocked: false }],
+            ["cart", cart],
+            ["tool_start", { name: "preview_order", args: {} }],
+            ["tool_end", { name: "preview_order", ok: true, error_code: null, latency_ms: 5, summary: "preview", blocked: false }],
+            ["preview", preview()],
+            ["text_delta", { text: "Here it is." }],
+            ["done", { usage: { latency_ms: 1000, llm_provider: "gemini", llm_model: "m", tool_calls: 1 } }],
+          ]
+        : [["cart", doubled], ["text_delta", { text: "Made it two." }], ["done", { usage: { latency_ms: 1, llm_provider: "gemini", llm_model: "m", tool_calls: 0 } }]];
+    await route.fulfill({ headers: { "content-type": "text/event-stream" }, body: sse(events) });
+  });
+  await page.goto("/chat");
+  await page.getByLabel("Message Genie").fill("veg biryani");
+  await page.getByLabel("Message Genie").press("Enter");
+  const ticket = page.getByRole("region", { name: "Order ticket" });
+  await expect(ticket.getByRole("button", { name: "Yes, place it" })).toBeEnabled();
+  await expect(page.getByText("2 tool calls · 1.0 s · gemini")).toBeVisible(); // two receipts, not usage's 1
+  await page.getByLabel("Message Genie").fill("make it two");
+  await page.getByLabel("Message Genie").press("Enter");
+  await expect(ticket.getByText("Expired - cart changed")).toBeVisible();
+  await expect(ticket.getByRole("button", { name: "Yes, place it" })).toBeDisabled();
+});
+
+test("an over-limit ticket says so and its button names the amount", async ({ page, context }) => {
+  await signedIn(context, page);
+  const sent: string[] = [];
+  const over = { ...cart, items: [{ ...cart.items[0], quantity: 2, line_total: 456 }], item_count: 2, subtotal: 456, total: 486 };
+  const ticketPreview = { ...preview(486), items: [{ ...preview().items[0], quantity: 2, line_total: 456 }],
+    max_total: 300, limit: 300, over_limit: true };
+  await page.route("**/api/chat", async (route) => {
+    sent.push((route.request().postDataJSON() as { message: string }).message);
+    const events: [string, unknown][] = [["cart", over], ["preview", ticketPreview], ["text_delta", { text: "Go ahead at Rs 486?" }],
+      ["done", { usage: { latency_ms: 1, llm_provider: "gemini", llm_model: "m", tool_calls: 0 } }]];
+    await route.fulfill({ headers: { "content-type": "text/event-stream" }, body: sse(events) });
+  });
+  await page.goto("/chat");
+  await page.getByLabel("Message Genie").fill("veg biryani under 300");
+  await page.getByLabel("Message Genie").press("Enter");
+  const ticket = page.getByRole("region", { name: "Order ticket" });
+  await expect(ticket.getByTestId("ticket-over-limit")).toHaveText("₹486 is above your ₹300 limit.");
+  await ticket.getByRole("button", { name: "Yes, go ahead at Rs 486" }).click();
+  await expect.poll(() => sent).toEqual(["veg biryani under 300", "Yes, go ahead at Rs 486"]);
 });
 
 test("LLM_UNAVAILABLE shows a friendly message and Try again resends", async ({ page, context }) => {

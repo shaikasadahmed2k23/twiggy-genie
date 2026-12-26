@@ -1,5 +1,6 @@
 /** Chat turn model: how SSE events and stored messages become what the chat shows. */
-import type { ChatMessage, Order, Preview, TurnUsage } from "./types";
+import { rupeesText } from "./format";
+import type { Cart, ChatMessage, Order, Preview, TurnUsage } from "./types";
 
 export type ToolStatus = "pending" | "ok" | "blocked" | "error";
 
@@ -36,6 +37,20 @@ export interface Turn {
 
 /** The exact text the order ticket's first confirm button sends. */
 export const CONFIRM_TEXT = "Yes, place it";
+
+/** The first confirm button's text: over a stated limit or budget it names the amount, so the yes
+ * answers Genie's "Go ahead at Rs X?" (the server-side gate checks the amount equals the total). */
+export function confirmText(preview: Preview): string {
+  return preview.over_limit ? `Yes, go ahead at ${rupeesText(preview.total)}` : CONFIRM_TEXT;
+}
+
+/** Whether the live cart still holds exactly what a preview showed (same restaurant, dishes, quantities). */
+export function cartMatches(preview: Preview, cart: Cart | null): boolean {
+  if (!cart) return true; // not loaded yet: nothing to compare
+  const lines = (items: { dish_id: string; quantity: number }[]) =>
+    items.map((i) => `${i.dish_id}:${i.quantity}`).sort().join(",");
+  return cart.restaurant?.id === preview.restaurant.id && lines(cart.items) === lines(preview.items);
+}
 
 let seq = 0;
 /** A unique key for React lists. */
