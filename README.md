@@ -19,19 +19,20 @@ Supabase Postgres. The backend's free tier sleeps, so the first request after a 
 
 | | Feature | Status |
 |---|---|---|
-| M1 | Data model, dataset seed (ids kept: `R001`, `D0001`), signup / login / profile, opaque hashed tokens | Done |
-| M2 | Commerce API: search, menu, cart, preview + confirmation id, place, track, cancel, ETA, lazy order simulator | Done |
-| M3 | MCP server at `/mcp`: 8 tools with typed input and output schemas, `POST /api/eval/token` | Done |
-| M4 | Genie agent: MCP client of `/mcp`, Gemini with Groq fallback, safety gates in code, SSE | Done |
-| M5 | Web app: chat, live cart, tool-call receipt, confirmation card, orders, settings, mobile layout | Done |
-| M6 | Evals: 40 dataset intents + 6 traps, graded from database facts ([results](#evals-m6)) | Done (45/46) |
-| G1 | Connect your own AI assistant as yourself (personal MCP tokens, list, revoke) | Done |
-| G2 | "My usual" / "pichli baar wala": re-add the latest order, still allergen-checked, then preview | Done |
-| G3 | Live order tracking (SSE stream, tracker in chat and on the order page) | Done |
-| Bonus | Hinglish replies and consent words | Done |
-| Bonus | Voice input (browser Web Speech API) | Partial: only in browsers with speech recognition (Chrome, Edge) |
-| Bonus | Time-aware suggestions (India time, only restaurants open now) | Done |
-| Bonus | Rate limits on eval token, signup and login (429 `RATE_LIMITED`) | Done (in-memory, one instance) |
+| M1 | Auth & profile | Done |
+| M2 | Commerce API (filters, ETA = prep + distance, order lifecycle, closed restaurants refuse orders) | Done |
+| M3 | MCP server (typed schemas, per-user bearer auth, works in a real client) | Done |
+| M4 | Agent (multi-turn, one clarifying question, preview then wait for yes) | Done |
+| M5 | Guardrails in code (allergen, diet, re-ask above Rs 2000, ignore injected text) | Done |
+| M6 | Evals (>=25 intents: success, violations, avg tool calls, latency, cost) | Done: 46 intents, 45 pass, 0 violations ([results](#evals-m6)) |
+| G1 | Streaming + visible tool trace | Done |
+| G2 | Preference memory ("my usual") | Done |
+| G3 | Live order tracking via SSE | Done |
+| Bonus | Voice input | Partial: only in browsers with speech recognition (Chrome, Edge) |
+| Bonus | Hinglish | Done |
+| Bonus | Time-aware suggestions | Done |
+| Bonus | Group orders | Not built |
+| Bonus | Weather suggestions | Not built |
 
 ## Setup
 
