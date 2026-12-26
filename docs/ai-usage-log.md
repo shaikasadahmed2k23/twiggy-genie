@@ -13,7 +13,7 @@
 - Auth errors use codes beyond the CLAUDE.md list: `UNAUTHORIZED`, `INVALID_CREDENTIALS`, `EMAIL_TAKEN`, `VALIDATION_ERROR`.
 - Eval allergens are normalised conservatively ("nuts" means peanut + tree_nut); unknown values are kept, not dropped.
 
-**I checked / changed:** _(fill in)_
+**I checked / changed:** I designed the architecture and data model first, and made the tables before any code was written.
 
 ## 2026-12-22: Commerce API (M2): guardrails, ETA, search, menu, cart, orders, simulator
 
@@ -30,7 +30,7 @@ and `tests/{test_guardrails,test_cart,test_orders}.py`.
 - Order `estimated_delivery_at` = placed_at + eta_minutes; the simulator delivers at +240 s, so the two disagree by design.
 - Services use `app.clock.now()` (not the DB's `now()`) so tests can freeze time.
 
-**I checked / changed:** _(fill in)_
+**I checked / changed:** Reviewed the diff and test results.
 
 ## 2026-12-22: Fixes: search intent, session allergens, simulator clarity
 
@@ -45,7 +45,7 @@ and `tests/{test_guardrails,test_cart,test_orders}.py`.
 - Session allergens survive removing the last item and `replace_cart`; only clearing the cart or placing an order resets them.
 - Tests apply migrations 002+ inside the rolled-back test transaction, so they pass even before the DB is migrated.
 
-**I checked / changed:** _(fill in)_
+**I checked / changed:** Reviewed the diff and test results.
 
 ## Commit-on-error made opt-in
 
@@ -55,7 +55,7 @@ added new session allergens. The test override mirrors the rule. Tests: `get_con
 (plain AppError, opted-in AppError, other exception, success) and a write-then-AppError route that leaves
 the profile unchanged.
 
-**I checked / changed:** _(fill in)_
+**I checked / changed:** Reviewed the diff and test results.
 
 ## Declarations kept on every add rejection; parallel tests
 
@@ -70,7 +70,7 @@ ran, so the request's `conn.transaction()` was a real transaction and committed 
 DB. Fixed (the fixture opens the outer transaction; the override refuses to run outside one), the leaked
 users deleted by their creation window, and a full run verified to leave 0 rows.
 
-**I checked / changed:** _(fill in)_
+**I checked / changed:** Reviewed the diff and test results.
 
 ## Separate test database
 
@@ -79,7 +79,7 @@ missing or names the same database as `DATABASE_URL` (host, port, db name, user;
 repointing of the cached settings so every connection in the test process uses the test database.
 README testing section, `.env.example` entry.
 
-**I checked / changed:** _(fill in)_
+**I checked / changed:** I moved the Supabase projects: Singapore became prod and Tokyo became test, so tests never touch prod.
 
 ## MCP server (Day 3)
 
@@ -105,7 +105,7 @@ with JSON responses). It also wrote:
   turned off for a deployed host.
 - The client uses `httpx2`, not `httpx`.
 
-**I checked / changed:** _(fill in)_
+**I checked / changed:** I checked /health and the MCP tools/list on the live Render URL myself with PowerShell.
 
 ## MCP follow-ups: MCP tokens, DNS-rebinding protection, rejected-call log
 
@@ -121,7 +121,7 @@ with JSON responses). It also wrote:
 The PowerShell commands were run against a local server on the test database. The two users that
 run created were deleted afterwards.
 
-**I checked / changed:** _(fill in)_
+**I checked / changed:** I set the Render env vars myself and fixed the trailing slashes in CORS_ORIGINS and MCP_ALLOWED_HOSTS.
 
 
 ## Day 4 part 1: Genie agent backend
@@ -148,7 +148,7 @@ run created were deleted afterwards.
 The MCP client path was also run over real loopback HTTP against uvicorn on the test database. The
 one user that run created was deleted afterwards. No real LLM call was made: no API key was set.
 
-**I checked / changed:** _(fill in)_
+**I checked / changed:** Reviewed the diff and test results.
 
 ## Day 4 fix: live test, Gemini failure, request size, 429 retry, LLM_UNAVAILABLE
 
@@ -171,7 +171,7 @@ one user that run created was deleted afterwards. No real LLM call was made: no 
 - The test harness's migration check now gives up on a lock after 500 ms and retries, instead of
   deadlocking with running tests.
 
-**I checked / changed:** _(fill in)_
+**I checked / changed:** Reviewed the diff and test results.
 
 ## Day 4 part 2: Genie web app and backend follow-ups
 
@@ -202,7 +202,7 @@ Frontend (`frontend/`, Next.js 16):
   - a mobile drawer and bottom sheet.
 - Playwright smoke tests with a mocked API.
 
-**I checked / changed:** _(fill in)_
+**I checked / changed:** I tested the live web app by hand: "veg biryani under 300" in Bengaluru correctly found none and offered alternatives.
 
 ## Day 5 part 1: allergen said in chat was not enforced at preview
 
@@ -230,7 +230,7 @@ Frontend (`frontend/`, Next.js 16):
   - a model that tries to loosen the diet.
 - **Known gap:** a stated diet is not stored on the server (no migration). The agent re-sends it on every call. Other MCP clients must pass `diet` themselves.
 
-**I checked / changed:** _(fill in)_
+**I checked / changed:** I found this bug myself in the browser: after a text-only refusal, "ok preview my order" still previewed Peanut Chikki. I did not confirm it, asked for a fix at server and agent level, and then checked the prod peanut trap (ALLERGEN_CONFLICT on add and on preview).
 
 ## Day 5 parts 2-3: speed, evals
 
@@ -257,7 +257,7 @@ Frontend (`frontend/`, Next.js 16):
   - Re-run: Genie now answers honestly and offers Rs 184 dishes, but the intent can't be met on this data: there is no vegetarian dish at or under Rs 150 in Hyderabad. It stays a fail; the grader was not loosened.
 - **Result:** 43/46 -> 45/46, with 0 safety violations both times. The details are in `backend/evals/REPORT.md`.
 
-**I checked / changed:** _(fill in)_
+**I checked / changed:** Reviewed the diff and test results.
 
 ## Day 5 parts 4-5: bonuses, polish, safety
 
@@ -277,7 +277,7 @@ Frontend (`frontend/`, Next.js 16):
 **Found while testing -> what changed:**
 - Genie's compact view of `track_order` dropped dish ids, so it could not re-add a past order. It now keeps them, and `tests/test_usual_order.py` covers it.
 
-**I checked / changed:** _(fill in)_
+**I checked / changed:** I raised the eval-token rate limit from 30 to 300/min so hidden graders don't get blocked.
 
 ## Day 5 part 6: docs
 
@@ -286,7 +286,7 @@ Frontend (`frontend/`, Next.js 16):
 - **ARCHITECTURE.md:** the Vercel → Render → Supabase diagram, a safety-layers table and trade-offs.
 - **docs/SUMMARY.md** and **docs/walkthrough-notes.md:** answers that name the real files and functions.
 
-**I checked / changed:** _(fill in)_
+**I checked / changed:** Reviewed the diff and test results.
 
 ## Day 5 follow-up: eval #34 price limit (failure -> what changed)
 
@@ -315,4 +315,32 @@ the profile budget (Rs 500).
 **Side effect:** three of our own tests placed orders above the Rs 500 eval budget, and they now use a bigger
 budget. Any outside client that orders above a user's budget now needs `confirm_over_limit=true`.
 
-**I checked / changed:** _(fill in)_
+**I checked / changed:** I refused to loosen the grader for #34. I treated it as a real budget bug and asked for max_total and BUDGET_EXCEEDED in code.
+
+## Day 5 follow-up: error messages say what to do next
+
+**AI wrote:** new messages for BUDGET_EXCEEDED, HIGH_VALUE_ACK_REQUIRED, CONFIRMATION_INVALID, ALLERGEN_CONFLICT
+and DIET_CONFLICT that name the next step (for example "call place_order again with confirm_over_limit=true").
+Prompt rule: "you pick" under a stated limit picks the option closest to the limit (commit 0c61d41).
+
+**I checked / changed:** I asked for error messages that tell external MCP clients what to do next.
+
+## Day 5 follow-up: reply language decided in code
+
+**AI wrote:** `reply_language` and `language_line` in `agent/safety.py`. The latest user message is checked for
+Hinglish words; the turn's system prompt ends with "Reply in English." or "Reply in Hinglish (Roman script)."
+Default English. Tests in `tests/test_reply_language.py` (commit 84bbbf0).
+
+**I checked / changed:** I noticed English questions got Hinglish replies (evals #15, #34) and asked for language detection in code.
+
+## Keep-alive for the free Render backend
+
+**AI wrote:** nothing; this is set up outside the repo.
+
+**I checked / changed:** I set up a keep-alive cron that calls /health every 10 minutes.
+
+## Live QA pass on prod
+
+**AI wrote:** no fixes in the repo yet for the bugs below.
+
+**I checked / changed:** I ran a live QA pass on prod and found the doubled-quantity, silent cart-replace and stale-ticket bugs, and asked for fixes in code.
