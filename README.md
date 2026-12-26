@@ -320,7 +320,7 @@ Streams run through a route handler with `maxDuration = 300`, which covers a who
 
 ## Genie extras
 
-- **Hinglish:** Genie replies in the user's style (English, Hindi, or Hinglish such as "kuch spicy chahiye, 300 ke andar"). Consent words work in all three ("haan", "theek hai", "kar do").
+- **Hinglish:** the reply language is decided in code from your latest message (`agent/safety.py` `reply_language`): English by default, Hinglish (Roman script) when it has words like "kya", "chahiye", "se kam", "de do", Hindi for Devanagari. Consent words work in all three ("haan", "theek hai", "kar do").
 - **My usual:** "my usual", "same as last time" or "pichli baar wala" re-adds your latest order's items through `track_order` (no id = most recent) and `add_to_cart`, still allergen-checked, then previews. There is no extra tool.
 - **Voice input:** a mic button in the chat box (browser Web Speech API, `en-IN`). The text lands in the box for you to read and send. It's hidden where the browser has no speech recognition.
 - **Time-aware suggestions:** the empty-chat prompts use India time (breakfast, lunch, snacks, dinner, late night). They only use restaurants open right now by `open_hours`, including ranges past midnight such as 18:00-02:00.

@@ -39,6 +39,7 @@ from app.agent.safety import (
     SESSION_CHECK_TOOLS,
     AgentState,
     finish_turn,
+    language_line,
     gate_tool_call,
     inject_session,
     mentioned_allergens,
@@ -544,6 +545,7 @@ async def _run_turn(user_id: UUID, conversation_id: str | None, user_text: str, 
     state.note_user_message(text)
     mentioned_now = bool(mentioned_allergens(text)) or mentioned_diet(text) is not None
     messages = history_messages(rows, current) + [Msg("user", text=text)]
+    system = f"{SYSTEM_PROMPT}\n{language_line(text)}"  # language of THIS message, decided in code
     turn = _Turn()
     started = perf_counter()
     reply, final_text, final_sig = "", "", None
@@ -565,7 +567,7 @@ async def _run_turn(user_id: UUID, conversation_id: str | None, user_text: str, 
                 done: Done | None = None
                 first_delta = True
                 mark, first_chunk = timer.now_ms(), None
-                async for chunk in llm.stream(LLMRequest(SYSTEM_PROMPT, messages, tools, allow_tools=allow)):
+                async for chunk in llm.stream(LLMRequest(system, messages, tools, allow_tools=allow)):
                     if first_chunk is None:
                         first_chunk = timer.now_ms() - mark
                     if isinstance(chunk, TextDelta):

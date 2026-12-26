@@ -156,6 +156,36 @@ def mentioned_diet(text: str) -> Diet | None:
     return max(hits, key=lambda d: DIET_RANK[d]) if hits else None
 
 
+# ---------- reply language ----------
+
+# Words and phrases that only appear in Hinglish (Hindi in Latin letters), matched as whole words.
+HINGLISH_MARKERS: tuple[str, ...] = (
+    "kya", "hai", "hain", "nahi", "nahin", "de do", "kar do", "kardo", "wala", "wali", "waala", "chahiye",
+    "se kam", "ke andar", "tak", "kuch", "kuchh", "mujhe", "mera", "meri", "mere", "aur", "bhi", "haan",
+    "theek", "thik", "accha", "acha", "bhai", "yaar", "pichli", "baar", "jaldi", "abhi", "karo", "dena",
+    "bhejo", "khana", "thoda", "zyada", "sasta", "wahi", "kaun", "kitna", "kitne", "lekin", "matlab",
+)
+_HINGLISH_RE = re.compile(r"\b(" + "|".join(re.escape(m).replace("\\ ", r"\s+") for m in HINGLISH_MARKERS) + r")\b")
+_DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+LANGUAGE_LINES = {
+    "english": "Reply in English.",
+    "hinglish": "Reply in Hinglish (Roman script).",
+    "hindi": "Reply in Hindi (Devanagari script).",
+}
+
+
+def reply_language(text: str) -> Literal["english", "hinglish", "hindi"]:
+    """The language to reply in, from the latest user message only. Default English."""
+    if _DEVANAGARI_RE.search(text):
+        return "hindi"
+    return "hinglish" if _HINGLISH_RE.search(text.lower()) else "english"
+
+
+def language_line(text: str) -> str:
+    """The one-line instruction added to this turn's system prompt (never contains user text)."""
+    return LANGUAGE_LINES[reply_language(text)]
+
+
 # ---------- a price limit mentioned in chat ----------
 
 _RS = r"(?:₹|rs\.?|inr|rupees?)?\s*"
