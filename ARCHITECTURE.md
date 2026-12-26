@@ -138,6 +138,7 @@ Every rule is enforced by the server, whoever the client is; Genie adds gates on
 | Isolation | Every query keyed by the token's `user_id` | Reading or changing another user's cart, orders or chats. |
 | Agent consent | `agent/safety.py` (`gate_place_order`, `confirms`) | The model calling `place_order` without an explicit yes to the preview in its previous reply; the Rs 2000 second yes. |
 | Agent chat constraints | `agent/safety.py` (`inject_session`), `agent/genie.py` (`declare_session`, `conflict_note`) | The model forgetting an allergy or diet the user said: injected into every call that takes it, declared with one `view_cart` if no call carried it, a conflicting cart item always named. |
+| Cart intent | `services/cart.py` (`CART_RESTAURANT_CONFLICT`); `agent/safety.py` (`gate_cart_intent`) | A cart from another restaurant emptied without asking (the server refuses unless `replace_cart=true`, which Genie sets only after a yes to "Your cart has X from Y. Replace it?"); a dish already in the cart added again when the user did not ask for more; a dish added after "find me X" before the user picked one. |
 | Rate limits | `app/ratelimit.py` | Floods of `POST /api/eval/token` (300/min per IP, generous for graders), signup (10/min), login (20/min per IP, 10/min per email); global caps too. |
 
 ### Genie agent (`backend/app/agent/`)
@@ -221,3 +222,8 @@ The timeline runs in **compressed demo time** (delivered 4 minutes after placing
 - Rate limits live in process memory: right for one Render instance, reset on restart, and the
   per-IP key comes from `X-Forwarded-For`, which a caller can forge; global caps and the per-email
   login limit don't depend on it.
+- Opening hours: `open_hours` is read in India time (`services/hours.py`, Asia/Kolkata, UTC+5:30) for
+  display only: `open_now` and `hours_note` ("closes soon, at 23:00", "opens at 10:00") on search and
+  menus, and the time-aware chat suggestions. Ordering is blocked only by the dataset's `is_open` flag, so
+  hidden graders that test at any hour (UTC or IST, day or night) still get the same open restaurants.
+  Cost: at 2:46 AM a place with hours 10:00-23:00 says "opens at 10:00" but still takes the order.

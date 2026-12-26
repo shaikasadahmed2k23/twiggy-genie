@@ -47,14 +47,15 @@ frontend/
 - Routers and MCP tools are thin; all logic lives in `services/`. Guardrails are pure functions with unit tests.
 - Type hints and a one-line docstring on every function. No bare `except`. Errors are one shape:
   `{"error": {"code": "ALLERGEN_CONFLICT", "message": "..."}}`.
-- Codes: `ALLERGEN_CONFLICT`, `DIET_CONFLICT`, `RESTAURANT_CLOSED`, `CART_DIFFERENT_RESTAURANT`,
+- Codes: `ALLERGEN_CONFLICT`, `DIET_CONFLICT`, `RESTAURANT_CLOSED`, `CART_RESTAURANT_CONFLICT`,
   `CONFIRMATION_INVALID`, `CONFIRMATION_EXPIRED`, `CART_CHANGED`, `HIGH_VALUE_ACK_REQUIRED`,
   `NOT_FOUND`, `CANCEL_NOT_ALLOWED`, `UNAUTHORIZED`, `INVALID_CREDENTIALS`, `EMAIL_TAKEN`,
   `VALIDATION_ERROR`, `CART_EMPTY`, `INTERNAL_ERROR` (MCP tools: an unexpected failure, no details leaked),
   `LLM_UNAVAILABLE` (Genie chat: every LLM provider failed or timed out; friendly message, retry later),
   `RATE_LIMITED` (429 with Retry-After: too many eval-token, signup or login requests),
   `BUDGET_EXCEEDED` (place_order: total above the profile budget or a stated `max_total` without
-  `confirm_over_limit=true`).
+  `confirm_over_limit=true`), `CHOICE_REQUIRED` (Genie chat only, a blocked add_to_cart: the user asked to see
+  options and has not picked one).
 - No secrets in code. Everything goes through `.env`, and `.env.example` is kept updated.
 - Small commits with clear messages. Run `pytest` before every commit.
 - After each feature, write a short note in `docs/ai-usage-log.md`: what AI wrote, what I checked or changed.

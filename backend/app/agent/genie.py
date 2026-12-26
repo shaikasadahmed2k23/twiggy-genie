@@ -44,6 +44,7 @@ from app.agent.safety import (
     inject_session,
     mentioned_allergens,
     mentioned_diet,
+    replace_question,
     session_block,
 )
 from app.config import (
@@ -138,6 +139,7 @@ class _Turn:
     tokens_in_per_request: list[int] = field(default_factory=list)
     declared: bool = False  # a call carrying the chat's allergens / diet reached the server
     conflicts: dict[str, str] = field(default_factory=dict)  # cart item name -> why it is not allowed
+    replace_q: str | None = None  # "Your cart has X from Y. Replace it?" after CART_RESTAURANT_CONFLICT
 
 
 # ---------- results as the model sees them ----------
@@ -182,7 +184,7 @@ def _dish(d: dict[str, Any]) -> list[Any]:
 def _restaurant(r: dict[str, Any], *, with_description: bool) -> dict[str, Any]:
     """Restaurant facts for the model. Its own (untrusted) text only on menus, cut short: search
     results don't need it to pick a dish, and leaving it out saves tokens and injection surface."""
-    out = _pick(r, "id", "name", "cuisine", "rating", "is_open", "eta_minutes")
+    out = _pick(r, "id", "name", "cuisine", "rating", "is_open", "eta_minutes", "hours_note")
     if with_description and isinstance(r.get("untrusted_description"), str):
         out["untrusted_description"] = r["untrusted_description"][:UNTRUSTED_MAX_CHARS]
     return out
@@ -413,6 +415,7 @@ async def declare_session(mcp: McpTools, state: AgentState, turn: _Turn) -> Asyn
     if outcome.ok:
         turn.declared = True
         note_cart_items(turn, outcome.data)
+        state.note_cart(outcome.data)
         yield AgentEvent("cart", outcome.data)
 
 
@@ -465,6 +468,8 @@ async def _run_call(mcp: McpTools, call: ToolCall, state: AgentState, user_text:
             turn.declared = True
     if not outcome.ok:
         note_cart_conflict(turn, outcome)
+        if outcome.error_code == "CART_RESTAURANT_CONFLICT":
+            turn.replace_q = replace_question(outcome.error_message or "") or turn.replace_q
         outcome.data = {"error": {"code": outcome.error_code, "message": outcome.error_message}}
     latency_ms = round((perf_counter() - started) * 1000)
     summary = summarize(call.name, outcome)
@@ -480,6 +485,7 @@ async def _run_call(mcp: McpTools, call: ToolCall, state: AgentState, user_text:
             state.remember_dishes(data.get("dishes", []))
         elif call.name in ("add_to_cart", "view_cart"):
             note_cart_items(turn, data)
+            state.note_cart(data)
             yield AgentEvent("cart", data)
         elif call.name == "preview_order":
             turn.preview = data
@@ -491,6 +497,7 @@ async def _run_call(mcp: McpTools, call: ToolCall, state: AgentState, user_text:
             if call.name == "place_order":
                 cart = await mcp.call("view_cart", {})  # the server emptied the cart; show it
                 if cart.ok:
+                    state.note_cart(cart.data)
                     yield AgentEvent("cart", cart.data)
     view = llm_view(call.name, outcome.data, state) if outcome.ok else outcome.data
     if call.name == "search_restaurants" and outcome.ok and not outcome.data.get("restaurants"):
@@ -643,7 +650,7 @@ async def _run_turn(user_id: UUID, conversation_id: str | None, user_text: str, 
         reply = (reply.rstrip() + "\n\n" + note) if reply.strip() else note
         final_text = (final_text.rstrip() + "\n\n" + note) if final_text.strip() else note
         yield AgentEvent("text_delta", {"text": ("\n\n" if reply != note else "") + note})
-    extended = finish_turn(state, text, turn.preview, turn.order, reply)
+    extended = finish_turn(state, text, turn.preview, turn.order, reply, turn.replace_q if error is None else None)
     if error is None and extended != reply:
         extra = extended[len(reply):]
         final_text += extra

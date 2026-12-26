@@ -40,7 +40,7 @@ AFFIRMATIVE_PHRASES: tuple[str, ...] = (
 # Words allowed around an affirmative phrase without changing its meaning.
 FILLER_WORDS = frozenset({
     "ok", "okay", "please", "pls", "plz", "ji", "bhai", "yaar", "now", "then", "and", "sure",
-    "the", "order", "it", "jaldi", "na", "abhi", "thanks", "thank", "you", "done",
+    "the", "order", "it", "jaldi", "na", "abhi", "thanks", "thank", "you", "done", "at",
 })
 # Any of these means it is not an unconditional yes.
 HEDGE_WORDS = frozenset({
@@ -214,6 +214,71 @@ def mentioned_limit(text: str) -> int | None:
     return min(found) if found else None
 
 
+# ---------- cart intent: more of a dish, a choice, a cart replacement ----------
+
+_NUM_WORDS = r"(?:\d+|two|three|four|five|six|do|teen|char|chaar|paanch)"
+_MORE_RE = re.compile(
+    r"\b(?:one\s+more|ek\s+aur|aur\s+ek|another|more|extra|double|increase|add\s+(?:one|1)\s+more|"
+    + _NUM_WORDS + r"\s*(?:plates?|pieces?|portions?|servings?|nos?|packets?)|"
+    r"x\s*\d+|\d+\s*x|make\s+it\s+" + _NUM_WORDS + r"|quantity|qty)\b"
+)
+
+
+def asks_for_more(text: str) -> bool:
+    """The user asks for more of something ("one more", "2 plates", "aur ek", "make it 3")."""
+    return bool(_MORE_RE.search(text.lower()))
+
+
+_DELEGATE_RE = re.compile(
+    r"\b(?:you\s+(?:pick|choose|decide)|your\s+(?:pick|choice)|pick\s+(?:one|any|for\s+me|the|whatever)|"
+    r"choose\s+(?:one|any|for\s+me|the)|cheapest|best\s+one|any\s+one|anyone|surprise\s+me|whatever|"
+    r"aap\s+(?:chuno|choose|pick)|tum\s+(?:chuno|choose|pick)|khud\s+(?:chuno|decide)|koi\s+bhi)\b"
+)
+_FIND_RE = re.compile(
+    r"\b(?:find|search|look(?:ing)?\s+for|suggest|recommend|options?|show\s+me\s+(?:some|a\s+few|options|"
+    r"places|restaurants|dishes|what)|what(?:'s|\s+is|\s+are)\s+(?:good|there|available)|dhundo|dhoondo|"
+    r"dikhao|batao)\b"
+)
+
+
+def delegates_choice(text: str) -> bool:
+    """The user leaves the pick to Genie ("you pick", "pick the cheapest", "koi bhi")."""
+    return bool(_DELEGATE_RE.search(text.lower()))
+
+
+def asks_to_find(text: str) -> bool:
+    """The user asks to see options ("find me biryani", "suggest something", "kya options hai")."""
+    return bool(_FIND_RE.search(text.lower()))
+
+
+def names_dish(text: str, dish_id: str, name: str | None) -> bool:
+    """The message names this dish: its id, or every word of its name without the size in brackets."""
+    low = text.lower()
+    if dish_id and dish_id.lower() in low:
+        return True
+    if not name:
+        return False
+    words = re.findall(r"[a-z]+", re.sub(r"\([^)]*\)", " ", name.lower()))
+    return bool(words) and all(re.search(r"\b" + re.escape(w), low) for w in words)
+
+
+_REPLACE_WORDS = re.compile(r"\b(?:replace|switch|empty|clear)(?:\s+(?:it|the\s+cart|my\s+cart|cart|karo|kar\s+do))?\b")
+
+
+def confirms_replace(text: str) -> bool:
+    """An explicit yes to "Replace it?" ("yes", "replace it", "haan replace karo"); hedges are not."""
+    return is_affirmative(_REPLACE_WORDS.sub(" yes ", text.lower()))
+
+
+_CONFLICT_RE = re.compile(r"^Your cart has (.+?) from (.+?)\. ")
+
+
+def replace_question(server_message: str) -> str | None:
+    """'Your cart has X from Y. Replace it?' from a CART_RESTAURANT_CONFLICT message."""
+    m = _CONFLICT_RE.match(server_message or "")
+    return f"Your cart has {m.group(1)} from {m.group(2)}. Replace it?" if m else None
+
+
 # ---------- state ----------
 
 
@@ -233,7 +298,9 @@ class AgentState:
     max_total: int | None = None          # a price limit the user stated in this chat
     over_limit: bool = False              # the shown preview is above its limit (budget or max_total)
     limit: int | None = None              # that preview's limit
-    dishes: dict[str, dict[str, Any]] = field(default_factory=dict)  # dish_id -> veg_type, jain_friendly, allergens
+    dishes: dict[str, dict[str, Any]] = field(default_factory=dict)  # dish_id -> name, veg_type, jain_friendly, allergens
+    cart: dict[str, int] = field(default_factory=dict)  # dish_id -> quantity, from the latest cart result
+    replace_asked_turn: int | None = None  # turn whose reply asked "Your cart has X from Y. Replace it?"
 
     @classmethod
     def from_json(cls, data: dict[str, Any] | None) -> AgentState:
@@ -258,11 +325,15 @@ class AgentState:
         for d in dishes:
             if isinstance(d, dict) and "id" in d and "veg_type" in d:
                 self.dishes[str(d["id"])] = {
-                    "veg_type": d["veg_type"], "jain_friendly": bool(d.get("jain_friendly")),
+                    "name": d.get("name"), "veg_type": d["veg_type"], "jain_friendly": bool(d.get("jain_friendly")),
                     "allergens": list(d.get("allergens") or []),
                 }
         if len(self.dishes) > 400:
             self.dishes = dict(list(self.dishes.items())[-400:])
+
+    def note_cart(self, cart: dict[str, Any]) -> None:
+        """Remember what is in the cart (from an add_to_cart / view_cart result)."""
+        self.cart = {str(i["dish_id"]): int(i["quantity"]) for i in cart.get("items", []) if "dish_id" in i}
 
 
 @dataclass(frozen=True)
@@ -363,11 +434,45 @@ def inject_session(state: AgentState, name: str, args: dict[str, Any]) -> dict[s
     return out
 
 
+def gate_cart_intent(state: AgentState, args: dict[str, Any], user_text: str) -> dict[str, Any] | GateResult:
+    """add_to_cart as the user meant it: replace_cart only right after their yes to "Replace it?"; a dish
+    already in the cart is not added again unless they asked for more; and after "find me X" the
+    user picks first (unless they named the dish or said "you pick")."""
+    out = dict(args)
+    replace_ok = state.replace_asked_turn is not None and state.replace_asked_turn == state.turn - 1 \
+        and confirms_replace(user_text)
+    out["replace_cart"] = replace_ok  # never the model's say-so
+    try:
+        qty = int(out.get("quantity", 1) if out.get("quantity") is not None else 1)
+    except (TypeError, ValueError):
+        return out  # the server rejects it
+    if qty <= 0:
+        return out  # removing is always allowed
+    dish_id = str(out.get("dish_id", "")).strip().upper()
+    mode = out.get("mode") or "add"
+    if dish_id in state.cart:
+        if mode == "add" and not asks_for_more(user_text):
+            out["mode"], out["quantity"] = "set", state.cart[dish_id]  # already there: keep its quantity
+        return out
+    facts = state.dishes.get(dish_id) or {}
+    if (asks_to_find(user_text) and not delegates_choice(user_text) and not replace_ok
+            and not names_dish(user_text, dish_id, facts.get("name"))):
+        return _block(out, "CHOICE_REQUIRED",
+                      "Blocked: the user asked to see options, not to order one yet. List the top 3 matches "
+                      "(dish, restaurant, price, ETA) and ask which one they want. Add to the cart only after "
+                      "they pick one, name a dish, or say 'you pick'.")
+    return out
+
+
 def gate_tool_call(state: AgentState, name: str, args: dict[str, Any], user_text: str) -> GateResult:
     """Check (and adjust) one tool call before it is sent to MCP."""
     args = inject_session(state, name, args)
     if name == "place_order":
         return gate_place_order(state, args, user_text)
+    if name == "add_to_cart":
+        args = gate_cart_intent(state, args, user_text)
+        if isinstance(args, GateResult):
+            return args
     if name == "add_to_cart" and state.session_diet and int(args.get("quantity", 1) or 0) > 0:
         facts = state.dishes.get(str(args.get("dish_id", "")))
         if facts is None:
@@ -389,11 +494,18 @@ def amount_mentioned(text: str, amount: int) -> bool:
 
 
 def finish_turn(state: AgentState, user_text: str, preview: dict[str, Any] | None,
-                order: dict[str, Any] | None, reply: str) -> str:
+                order: dict[str, Any] | None, reply: str, replace_q: str | None = None) -> str:
     """Advance the stage at the end of a turn and return the reply, extended if a high-value
-    order needs its amount restated. Always increments the turn counter."""
+    order needs its amount restated, or with "Your cart has X from Y. Replace it?" when the server
+    refused to mix restaurants (replace_q). Always increments the turn counter."""
     current = state.turn
+    state.replace_asked_turn = None
+    if replace_q and order is None and preview is None:
+        state.replace_asked_turn = current
+        if "replace it?" not in reply.lower():
+            reply = (reply.rstrip() + "\n\n" if reply.strip() else "") + replace_q
     if order is not None:
+        state.cart = {}  # the server emptied it
         state.stage, state.order_id = "confirmed", str(order.get("id"))
         state.confirmation_id, state.total, state.shown_turn, state.requires_high_value_ack = None, None, None, False
         state.max_total, state.over_limit, state.limit = None, False, None  # a limit is for one order
