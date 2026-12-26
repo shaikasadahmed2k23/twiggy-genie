@@ -69,7 +69,8 @@ def _check_cart(profile: Profile, cart: DictRow, lines: list[DictRow],
         # Profile or chat may have changed since the dish was added: check again, every time.
         block = dish_block(applied, avoid, line_dish(li))
         if block is not None:
-            raise AppError(block.code, f"{li['name']} in your cart: {block.message}. Remove it first.",
+            raise AppError(block.code, f"{li['name']} in your cart: {block.message}. Remove it first "
+                           "(add_to_cart with quantity 0 and mode 'set'), then call preview_order again.",
                            status=409, commit=declared)
     if not r["is_open"]:
         raise AppError("RESTAURANT_CLOSED", f"{r['name']} is closed right now", status=409, commit=declared)
@@ -139,7 +140,7 @@ def place_order(
     """
     cid = _parse_uuid(confirmation_id)
     if cid is None:
-        raise AppError("CONFIRMATION_INVALID", "That confirmation id is not valid. Call preview_order first.", status=400)
+        raise AppError("CONFIRMATION_INVALID", "That confirmation id is not valid. Call preview_order, show the preview to the user, and after their yes call place_order with its confirmation_id.", status=400)
     # Declared before (outside) the order's own transaction, so a rejection below keeps it.
     cart = cart_row(conn, user_id, lock=True)
     session, declared = declare_session(conn, cart, exclude_allergens)
@@ -150,9 +151,10 @@ def place_order(
                 "select * from order_previews where id = %s and user_id = %s for update", (cid, user_id)
             ).fetchone()
             if preview is None:
-                raise AppError("CONFIRMATION_INVALID", "That confirmation id is not valid. Call preview_order first.", status=400)
+                raise AppError("CONFIRMATION_INVALID", "That confirmation id is not valid. Call preview_order, show the preview to the user, and after their yes call place_order with its confirmation_id.", status=400)
             if preview["used_at"] is not None:
-                raise AppError("CONFIRMATION_INVALID", "That confirmation was already used to place an order.", status=409)
+                raise AppError("CONFIRMATION_INVALID", "That confirmation was already used to place an order. To order again, call preview_order "
+                                 "for a new confirmation_id and ask the user again.", status=409)
             now = clock.now()
             if now >= preview["expires_at"]:
                 raise AppError("CONFIRMATION_EXPIRED", "That confirmation expired. Preview the order again.", status=409)
@@ -166,8 +168,8 @@ def place_order(
             if preview["requires_high_value_ack"] and not confirm_high_value:
                 raise AppError(
                     "HIGH_VALUE_ACK_REQUIRED",
-                    f"Total ₹{preview['total']} is above ₹{HIGH_VALUE_THRESHOLD}. Ask the user to confirm again, "
-                    "then call place_order with confirm_high_value=true.",
+                    f"Order total Rs {preview['total']} is above Rs {HIGH_VALUE_THRESHOLD}. Ask the user to confirm "
+                    "this amount a second time; if they agree, call place_order again with confirm_high_value=true.",
                     status=409,
                 )
             over = over_limit_block(preview["total"], profile.default_budget, max_total,

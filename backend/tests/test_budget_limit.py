@@ -139,7 +139,8 @@ def test_rest_profile_budget_from_eval_token(client: TestClient, db_conn: Connec
     assert p["total"] > 300 and p["over_limit"] is True and p["limit"] == 300 and p["max_total"] is None
     r = client.post("/api/orders", headers=bearer(tok), json={"confirmation_id": p["confirmation_id"]})
     assert r.status_code == 409 and r.json()["error"]["code"] == "BUDGET_EXCEEDED"
-    assert "your budget of Rs 300" in r.json()["error"]["message"]
+    assert r.json()["error"]["message"].startswith("Order total Rs ") and "above the limit Rs 300" in r.json()["error"]["message"]
+    assert "confirm_over_limit=true" in r.json()["error"]["message"]
     r = client.post("/api/orders", headers=bearer(tok), json={"confirmation_id": p["confirmation_id"],
                                                              "confirm_over_limit": True})
     assert r.status_code == 201, r.text

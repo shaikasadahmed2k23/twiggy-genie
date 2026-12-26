@@ -176,7 +176,9 @@ def add_to_cart(
     if block is not None:
         # commit=declared on every rejection below: an allergen declared in this call is kept
         # even though the add itself is refused (nothing else has been written yet).
-        raise AppError(block.code, f"{dish.name} can't be added: {block.message}", status=409, commit=declared)
+        raise AppError(block.code, f"{dish.name} can't be added: {block.message}. Tell the user why and offer a "
+                       "dish that fits their diet and allergens (get_menu marks them safe_for_you).",
+                       status=409, commit=declared)
     if not row["r_is_open"]:
         raise AppError("RESTAURANT_CLOSED", f"{row['r_name']} is closed right now", status=409, commit=declared)
 

@@ -88,6 +88,6 @@ def over_limit_block(total: int, budget: int, max_total: int | None, confirmed: 
     limit = spending_limit(budget, max_total)
     if total <= limit or confirmed:
         return None
-    which = "the limit you gave" if max_total is not None and max_total < budget else "your budget"
-    return Block("BUDGET_EXCEEDED", f"Total Rs {total} is above {which} of Rs {limit}. Ask the user "
-                 f"\"Go ahead at Rs {total}?\" and only after their yes call place_order with confirm_over_limit=true")
+    return Block("BUDGET_EXCEEDED", f"Order total Rs {total} is above the limit Rs {limit} (user budget or stated "
+                 "limit). Ask the user to confirm the higher amount; if they agree, call place_order again with "
+                 "confirm_over_limit=true.")
