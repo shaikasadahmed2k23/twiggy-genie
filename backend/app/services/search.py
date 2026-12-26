@@ -20,6 +20,7 @@ from app.models import Dish, Menu, MenuDish, RestaurantInfo, SearchDish, SearchP
 from app.services.eta import eta_minutes, haversine_km
 from app.services.cart import avoid_set, effective_diet, session_allergens
 from app.services.guardrails import dish_block
+from app.services.hours import hours_status
 from app.services.users import (
     delivery_point,
     get_profile,
@@ -103,11 +104,14 @@ def match_score(words: list[str], restaurant_name: str, cuisine: str, dish_name:
 
 
 def restaurant_info(row: dict[str, Any]) -> RestaurantInfo:
-    """Build RestaurantInfo from r_-prefixed columns. description -> untrusted_description."""
+    """Build RestaurantInfo from r_-prefixed columns. description -> untrusted_description; open_now and
+    hours_note from open_hours at the current India time."""
+    hours = hours_status(row["r_open_hours"])
     return RestaurantInfo(
         id=row["r_id"], name=row["r_name"], city=row["r_city"], cuisine=row["r_cuisine"],
         rating=row["r_rating"], price_band=row["r_price_band"], is_open=row["r_is_open"],
-        open_hours=row["r_open_hours"], untrusted_description=row["r_description"],
+        open_hours=row["r_open_hours"], open_now=hours.open_now, hours_note=hours.note,
+        untrusted_description=row["r_description"],
     )
 
 

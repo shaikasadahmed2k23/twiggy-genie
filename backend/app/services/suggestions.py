@@ -11,7 +11,7 @@ import math
 import re
 from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, time
 from typing import Literal
 from uuid import UUID
 
@@ -19,15 +19,14 @@ from psycopg import Connection
 from psycopg.rows import DictRow
 from pydantic import BaseModel, Field
 
-from app import clock
 from app.models import Diet
 from app.services.cart import avoid_set, session_allergens
 from app.services.guardrails import dish_block
+from app.services.hours import IST, ist_now, open_at  # noqa: F401  (re-exported)
 from app.services.users import get_profile
 
 SUGGESTION_COUNT = 4
 SPICY_MIN = 3
-IST = timezone(timedelta(hours=5, minutes=30), "IST")  # India has no daylight saving time
 
 Period = Literal["breakfast", "lunch", "snacks", "dinner", "late_night"]
 # (start hour, period), in order; before 06:00 is late night.
@@ -81,11 +80,6 @@ class _Facts:
     allergens: list[str]
 
 
-def ist_now(now: datetime | None = None) -> datetime:
-    """The current time in India."""
-    return (now or clock.now()).astimezone(IST)
-
-
 def meal_period(t: time) -> Period:
     """Time of day as a meal: breakfast 06-11, lunch 11-15, snacks 15-19, dinner 19-23, late night."""
     period: Period = "late_night"
@@ -93,27 +87,6 @@ def meal_period(t: time) -> Period:
         if t.hour >= start:
             period = name
     return period
-
-
-def _hhmm(value: str) -> time | None:
-    """'18:00' -> time(18, 0); None if malformed."""
-    m = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*", value)
-    if not m or int(m.group(1)) > 24 or int(m.group(2)) > 59:
-        return None
-    return time(int(m.group(1)) % 24, int(m.group(2)))
-
-
-def open_at(open_hours: str, t: time) -> bool:
-    """Whether a restaurant with these hours ('10:00-23:00', '18:00-02:00') is open at t. A range
-    whose end is before its start runs past midnight. Malformed hours count as open (is_open, the
-    source of truth, is checked as well)."""
-    start_s, sep, end_s = (open_hours or "").partition("-")
-    start, end = _hhmm(start_s), _hhmm(end_s)
-    if not sep or start is None or end is None or start == end:
-        return True
-    if start < end:
-        return start <= t < end
-    return t >= start or t < end
 
 
 def base_name(name: str) -> str:
