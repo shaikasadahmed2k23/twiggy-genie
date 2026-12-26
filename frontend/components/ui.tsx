@@ -1,3 +1,4 @@
+import Image from "next/image";
 import Link from "next/link";
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { cx } from "@/lib/format";
@@ -36,8 +37,8 @@ export function Button({
 /** Wordmark: "Twiggy" in the display face, "Genie" in the accent. */
 export function Logo({ href = "/" }: { href?: string }) {
   return (
-    <Link href={href} className="whitespace-nowrap font-display text-lg font-semibold tracking-tight text-ink sm:text-xl" aria-label="Twiggy Genie home">
-      Twiggy <span className="text-accent">Genie</span>
+    <Link href={href} className="inline-flex shrink-0 items-center" aria-label="Twiggy Genie home">
+      <Image src="/logo.png" alt="Twiggy Genie" width={97} height={28} priority className="h-7 w-auto" />
     </Link>
   );
 }

@@ -9,6 +9,13 @@ const jetbrains = JetBrains_Mono({ variable: "--font-jetbrains", subsets: ["lati
 export const metadata: Metadata = {
   title: { default: "Twiggy Genie", template: "%s · Twiggy Genie" },
   description: "Tell Genie what you feel like eating. It finds it, checks it is safe for you, and orders it.",
+  icons: {
+    icon: [
+      { url: "/favicon.ico", sizes: "32x32" },
+      { url: "/icon.png", type: "image/png", sizes: "512x512" },
+    ],
+    apple: { url: "/apple-touch-icon.png", sizes: "180x180" },
+  },
 };
 
 export const viewport: Viewport = { themeColor: "#faf6ef" };
