@@ -487,8 +487,9 @@ def write_report(results: list[RunResult], summary: dict[str, Any], stamp: str, 
             f"First tool call p50: {summary['overall']['first_tool_p50_ms'] / 1000:.1f} s.",
         *([
             "", "## Before and after the fixes", "",
-            f"The full run first; then only the failed intents ({', '.join(reruns or [])}) were re-run after fixing "
-            "their cause, and their new results replace the old ones above. Graders were not changed.", "", head,
+            f"The full run first; then, after each fix, only the intents it touches were re-run "
+            f"({', '.join(dict.fromkeys(reruns or []))}); the latest result of each replaces the old one above. "
+            "Graders were not changed.", "", head,
             row("full run (before)", before["overall"]), row("after re-runs", summary["overall"]),
         ] if before else []),
         *(["", FIXES.read_text(encoding="utf-8").strip()] if FIXES.exists() else []),

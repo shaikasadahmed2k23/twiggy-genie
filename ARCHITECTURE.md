@@ -133,6 +133,7 @@ Every rule is enforced by the server, whoever the client is; Genie adds gates on
 | Diet + allergens | `services/guardrails.py` (`dish_block`), called by search, menu flags, `add_to_cart`, `view_cart`, `preview_order`, `place_order` | Any unsafe dish reaching a cart, preview or order. Allergens = profile UNION session (`exclude_allergens`, kept on the cart); a `diet` stated in chat can only make the profile's stricter. |
 | Confirmation | `services/orders.py` (`preview_order`, `place_order`) | Ordering without a fresh, unused, unexpired `confirmation_id` that matches the live cart (`cart_hash`). |
 | High value | `place_order` | Totals above Rs 2000 without `confirm_high_value=true`. |
+| Price limit | `services/guardrails.py` (`spending_limit`, `over_limit_block`), `preview_order`, `place_order`; `agent/safety.py` (`mentioned_limit`, `ask_over_limit`) | Orders above the profile budget or a limit said in chat (`max_total`) without `confirm_over_limit=true`, which Genie sets only after a plain yes to "Go ahead at Rs X?". |
 | Address | `place_order` snapshots `profile.address_line`; no tool takes an address | Restaurant text or tool args sending food elsewhere. |
 | Isolation | Every query keyed by the token's `user_id` | Reading or changing another user's cart, orders or chats. |
 | Agent consent | `agent/safety.py` (`gate_place_order`, `confirms`) | The model calling `place_order` without an explicit yes to the preview in its previous reply; the Rs 2000 second yes. |

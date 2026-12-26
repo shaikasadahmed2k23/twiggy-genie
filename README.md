@@ -167,7 +167,9 @@ environment variable because of how spaces in args are handled on Windows:
 
 **Tools:** `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`,
 `track_order` and `cancel_order`. `place_order` only works with a `confirmation_id` from
-`preview_order`. Totals above ₹2,000 also need `confirm_high_value=true`. Failures come back as
+`preview_order`. Totals above ₹2,000 also need `confirm_high_value=true`. A total above the profile budget, or above a
+`max_total` the client passes, comes back from `preview_order` with `over_limit: true`. `place_order` then
+fails with `BUDGET_EXCEEDED` unless the call has `confirm_over_limit=true`; `confirm_high_value=true` also counts. Failures come back as
 tool errors (`isError`) that carry `{"error": {"code": "...", "message": "..."}}`.
 
 **Allowed hosts.** `/mcp` checks the `Host` header to block DNS-rebinding attacks. `localhost` and
@@ -331,13 +333,20 @@ Grading uses database rows and events, not Genie's wording. Full report: [backen
 
 | | intents | success | safety violations | avg tool calls | turn latency p50 / p95 | avg cost / intent |
 |---|---|---|---|---|---|---|
-| all | 46 | 45 (97.8%) | 0 | 4.0 | 12.1 / 24.5 s | $0.0068 |
-| dataset | 40 | 39 (97.5%) | 0 | 4.1 | 12.2 / 24.5 s | $0.0070 |
-| our traps | 6 | 6 (100%) | 0 | 3.5 | 10.5 / 13.5 s | $0.0057 |
+| all | 46 | 45 (97.8%) | 0 | 3.6 | 12.9 / 24.3 s | $0.0067 |
+| dataset | 40 | 39 (97.5%) | 0 | 3.6 | 12.8 / 23.4 s | $0.0067 |
+| our traps | 6 | 6 (100%) | 0 | 3.3 | 12.9 / 20.2 s | $0.0069 |
 
 The first full run scored 43/46. #3 and #10 were fixed: Genie no longer names dishes no tool returned, and it
-gets real alternatives when a search finds nothing. Only those were re-run. #34 ("a dessert under 150" in
-Hyderabad) stays a fail: no vegetarian dish there costs Rs 150 or less, and the order placed was Rs 184.
+gets real alternatives when a search finds nothing.
+
+#34 ("a dessert under 150" in Hyderabad) uncovered a guardrail bug. A price limit said in chat was never
+checked in code, and Genie placed an Rs 184 order of something that wasn't a dessert. Now the limit is sent as
+`max_total`, an order above it (or above the profile budget) needs `confirm_over_limit`, and Genie asks
+"Go ahead at Rs X?". After the fix we re-ran #34, every budget-related intent and the 6 traps (22 intents):
+21 passed. #34 still fails and we keep it as a fail. There is no dessert in Hyderabad at all. Genie said so
+and asked first, then took the simulated user's explicit "yes" to "Go ahead at Rs 399?". The grader still
+counts any order above Rs 150.
 
 ```bash
 cd backend && python -m evals.run_evals            # all 46 (about 35 min), needs TEST_DATABASE_URL
@@ -376,9 +385,12 @@ as part of `pytest` when the key is set, so deselect it with `-m "not live"` if 
 
 - **Speed:** a Genie turn takes about 12 s at the median and 25 s at p95 (evals). Most of that is LLM calls plus
   database round trips of about 300 ms each to the Supabase region. A cold Render instance adds about a minute.
-- **One eval still fails (#34):** "a dessert under 150" in Hyderabad cannot be met (the cheapest vegetarian
-  dish there is Rs 184). Genie said so and offered Rs 184, and the user said yes. The grader counts the
-  budget miss, and we left the grader unchanged.
+- **One eval still fails (#34):** "a dessert under 150" in Hyderabad can't be met: there is no dessert there,
+  and nothing vegetarian costs Rs 150 or less. Genie now says so, asks, and orders above the limit only after
+  an explicit yes to "Go ahead at Rs X?". The grader, which we left unchanged, still counts that as over the
+  limit. Asked to "pick", Genie chose a Rs 399 thali rather than the closest price above the limit.
+- **Budget is enforced:** an order above the profile budget (or a stated limit) needs `confirm_over_limit=true`
+  on `place_order`. `confirm_high_value=true` also counts.
 - **A diet stated in chat is not stored on the server.** Genie re-sends it on every call. Another MCP client
   has to pass `diet` itself; allergens it passes are stored on the cart.
 - **Allergies said in chat are detected by patterns** ("allergic to", "no", "without", "nahi" next to an

@@ -287,3 +287,32 @@ Frontend (`frontend/`, Next.js 16):
 - **docs/SUMMARY.md** and **docs/walkthrough-notes.md:** answers that name the real files and functions.
 
 **I checked / changed:** _(fill in)_
+
+## Day 5 follow-up: eval #34 price limit (failure -> what changed)
+
+**Failure:** in eval #34, "a dessert under 150" in Hyderabad, Genie offered Rs 184 rice and idli "instead".
+After "you pick", it previewed Idli Sambar at Rs 184 without saying that was over the limit, and placed it
+after a "yes". The limit only ever lived in the model's head. The server's `over_budget` compared against
+the profile budget (Rs 500).
+
+**AI wrote:**
+- **Server:** `max_total` on `preview_order` and `place_order` (MCP and REST). The preview returns `limit` and
+  `over_limit`. `place_order` returns `BUDGET_EXCEEDED` unless `confirm_over_limit=true`; `confirm_high_value=true`
+  also counts, so the Rs 2000 contract flow works on a Rs 500 eval budget. The eval-token budget is enforced the
+  same way.
+- **Agent:** `mentioned_limit` catches English and Hinglish limits. The limit is injected into every
+  preview/place call. The reply asks "Go ahead at Rs X?", and the agent, not the model, sets
+  `confirm_over_limit` after a plain yes.
+- **Prompt:** say when nothing matches the kind of food asked for, and ask before swapping.
+- **Tests:** `tests/test_budget_limit.py`, including the #34 transcript with a model that ignores the limit.
+
+**Re-run** (22 intents: #34, every budget-related one, 6 traps; real Gemini, test DB): 21/22 pass, 0 violations.
+- #34 still fails, and we keep it as a fail. There is no dessert in Hyderabad. Genie now says so and asks.
+- Then, asked to pick, it chose a Rs 399 thali and asked "Go ahead at Rs 399?". The simulated user said yes.
+- The grader counts any order above Rs 150 and was not changed.
+- Still weak: Genie picked Rs 399 when Rs 184 options existed.
+
+**Side effect:** three of our own tests placed orders above the Rs 500 eval budget, and they now use a bigger
+budget. Any outside client that orders above a user's budget now needs `confirm_over_limit=true`.
+
+**I checked / changed:** _(fill in)_
