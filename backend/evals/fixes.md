@@ -68,6 +68,10 @@ There are two rounds of fixes. The grader was never changed.
     or under Rs 150.
 - **Still weak:** when the user said "you pick", Genie chose a Rs 399 thali although Rs 184 dishes were there.
   It should pick the one closest to the limit.
+- **Full re-run** (`20261227T051849Z`, all 46, after the live QA fixes and the "closest to the limit" prompt
+  rule): still a **fail**, the same way. Genie said there are no desserts and asked; after "you pick" it previewed
+  Rs 270 ("Go ahead at Rs 270?"), and the simulated user's yes placed it. Closer to the limit than Rs 399, still not
+  the cheapest (Rs 184). The grader was not changed.
 
 ### Found in manual testing before the evals (Day 5 part 1)
 
